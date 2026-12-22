@@ -47,7 +47,7 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	masked, classes, skippedBlocks := analyzeKotlinSource(src)
 
 	// Step 1: Discover helpers in the file that contain assertions
-	helperMap := findAssertingHelpers(src)
+	helperMap := findAssertingHelpers(src, masked)
 
 	// Step 2: Parse test units
 	units := parseKotlinUnits(src, masked, lineOffsets, filePath, helperMap, classes, skippedBlocks)
@@ -633,8 +633,8 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 		if strings.HasPrefix(src[i:], "fun") && (i == 0 || !isIdentPart(src[i-1])) && (i+3 >= n || !isIdentPart(src[i+3])) {
 			funOffset := i
 			// Look backwards to find annotations
-			annoStart := findAnnotationStart(src, funOffset)
-			annos := parseAnnotationsBeforeFun(src, annoStart, funOffset)
+			annoStart := findAnnotationStart(masked, funOffset)
+			annos := parseAnnotationsBeforeFun(masked, annoStart, funOffset)
 
 			isTest := false
 			isIgnored := false
@@ -792,15 +792,7 @@ func findAnnotationStart(src string, funOffset int) int {
 	i := funOffset - 1
 	lastGood := funOffset
 	for i >= 0 {
-		// A standalone line comment above the declaration must be stepped over
-		// whole; its text can otherwise be mistaken for an annotation, which
-		// would make the next real test look ignored or disabled.
 		if src[i] == '\n' {
-			lineStart := strings.LastIndexByte(src[:i], '\n') + 1
-			if trimmed := strings.TrimSpace(src[lineStart:i]); strings.HasPrefix(trimmed, "//") {
-				i = lineStart - 1
-				continue
-			}
 			i--
 			continue
 		}
@@ -1201,7 +1193,7 @@ func dedupeStrings(in []string) []string {
 }
 
 // findAssertingHelpers scans the whole file for helper functions (not tests) that contain assertions.
-func findAssertingHelpers(src string) map[string]bool {
+func findAssertingHelpers(src, masked string) map[string]bool {
 	helpers := make(map[string]bool)
 	n := len(src)
 
@@ -1215,8 +1207,8 @@ func findAssertingHelpers(src string) map[string]bool {
 
 		if strings.HasPrefix(src[i:], "fun") && (i == 0 || !isIdentPart(src[i-1])) && (i+3 >= n || !isIdentPart(src[i+3])) {
 			funOffset := i
-			annoStart := findAnnotationStart(src, funOffset)
-			annos := parseAnnotationsBeforeFun(src, annoStart, funOffset)
+			annoStart := findAnnotationStart(masked, funOffset)
+			annos := parseAnnotationsBeforeFun(masked, annoStart, funOffset)
 
 			isTest := false
 			for _, a := range annos {

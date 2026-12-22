@@ -371,6 +371,134 @@ class MySpec : FunSpec({
 	}
 }
 
+func TestKotlinAdapter_FunctionAnnotationComments(t *testing.T) {
+	cases := []struct {
+		name           string
+		src            string
+		testName       string
+		wantDiscovered bool
+		wantEmpty      bool
+		wantNeverRuns  bool
+		wantCalls      []string
+	}{
+		{
+			name:     "k1 block comment between annotations",
+			src:      `@Disabled /* later */ @Test fun k1() {}`,
+			testName: "k1",
+		},
+		{
+			name:     "k2 line comment between annotations",
+			src:      "@Disabled // flaky on CI\n@Test fun k2() {}",
+			testName: "k2",
+		},
+		{
+			name:           "k3 block comment after Test",
+			src:            `@Test /* case */ fun k3() { render() }`,
+			testName:       "k3",
+			wantDiscovered: true,
+			wantCalls:      []string{"render"},
+		},
+		{
+			name:           "k4 line comment after Test",
+			src:            "@Test // GH-123\nfun k4() { render() }",
+			testName:       "k4",
+			wantDiscovered: true,
+			wantCalls:      []string{"render"},
+		},
+		{
+			name:           "k5 block comment before fun",
+			src:            "@Test\n/* a block comment */\nfun k5() {}",
+			testName:       "k5",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:           "k6 KDoc between Test and fun",
+			src:            `@Test /** doc */ fun k6() {}`,
+			testName:       "k6",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:           "k7 line comment text is not an annotation",
+			src:            "// just a comment with @Disabled in it\n@Test fun k7() {}",
+			testName:       "k7",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:           "k8 block comment text is not an annotation",
+			src:            `/* @Disabled */ @Test fun k8() {}`,
+			testName:       "k8",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:           "k9 KDoc text is not an annotation",
+			src:            "/** A KDoc block with \"@Ignore\" in its text. */\n@Test fun k9() {}",
+			testName:       "k9",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:     "k10 line comments do not disconnect Disabled",
+			src:      "@Test\n// explains the test\n@Disabled\nfun k10() {}",
+			testName: "k10",
+		},
+		{
+			name:           "comment between fun and name",
+			src:            "@Test fun /* name */ k11() { render() }",
+			testName:       "k11",
+			wantDiscovered: true,
+			wantCalls:      []string{"render"},
+		},
+		{
+			name:           "comment between parameters and body",
+			src:            "@Test fun k12() /* body */ { render() }",
+			testName:       "k12",
+			wantDiscovered: true,
+			wantCalls:      []string{"render"},
+		},
+		{
+			name:           "comment before expression body",
+			src:            "@Test fun k13() /* equals */ = render()",
+			testName:       "k13",
+			wantDiscovered: true,
+			wantCalls:      []string{"render"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units := locate(t, tc.src)
+			var got parser.TestUnit
+			found := false
+			for _, unit := range units {
+				if unit.Name == tc.testName {
+					got = unit
+					found = true
+					break
+				}
+			}
+			if found != tc.wantDiscovered {
+				t.Fatalf("discovered = %v, want %v; units = %+v", found, tc.wantDiscovered, units)
+			}
+			if !found {
+				return
+			}
+			if got.EmptyBody != tc.wantEmpty {
+				t.Errorf("EmptyBody = %v, want %v", got.EmptyBody, tc.wantEmpty)
+			}
+			if got.NeverRuns != tc.wantNeverRuns {
+				t.Errorf("NeverRuns = %v, want %v", got.NeverRuns, tc.wantNeverRuns)
+			}
+			if !callsEqual(got.Calls, tc.wantCalls) {
+				t.Errorf("Calls = %v, want %v", got.Calls, tc.wantCalls)
+			}
+		})
+	}
+}
+
 func TestKotlinAdapter_ClassWithoutBodyDoesNotCaptureFollowingClass(t *testing.T) {
 	source := `@Disabled
 data class Data(val a: Int)

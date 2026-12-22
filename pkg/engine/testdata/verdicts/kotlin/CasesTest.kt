@@ -107,3 +107,11 @@ class KotestConfiguredSpec : FunSpec({
         test("disabled config") {}
     }
 })
+
+class AnnotationCommentsTest {
+    @Disabled // flaky on CI
+    @Test fun k2() {}
+
+    @Test // GH-123
+    fun k4() { render() }
+}
