@@ -99,3 +99,14 @@ class MethodEligibilityTests: XCTestCase {
     func testReturning() -> User { User(name: "a") }
     private func testPrivate() {}
 }
+
+struct OuterA { @Suite(.disabled()) struct Inner {} }
+struct OtherA { struct Inner {} }
+extension OuterA.Inner { @Test func s1() {} }
+
+enum A { class Cases: XCTestCase {} }
+enum B { struct Cases {} }
+extension A.Cases { func testS3() { render() } }
+
+@Suite(.disabled()) struct Top { struct Sub {} }
+extension Top.Sub { @Test func s6() {} }

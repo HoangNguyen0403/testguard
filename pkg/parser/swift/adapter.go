@@ -689,22 +689,29 @@ type swiftDecl struct {
 	neverRuns    bool
 }
 
-// swiftTypeInfo holds a declared type's header and suite-disable facts.
+// swiftTypeInfo holds a type's full name, header and inherited suite-disable fact.
 type swiftTypeInfo struct {
 	name       string
-	lookupName string
+	fullName   string
 	keyword    string
 	openBrace  int
+	closeBrace int
 	parents    []string
 	disabled   bool
 }
 
 // collectSwiftTypeInfo runs before declaration scanning because an extension
-// can appear before the type it extends.
+// can appear before its type. Full names include enclosing types; ambiguous
+// duplicate declarations are withheld so their extensions remain uncertain.
 func collectSwiftTypeInfo(src, masked string) (map[string]swiftTypeInfo, map[int]swiftTypeInfo) {
 	byName := make(map[string]swiftTypeInfo)
+	declarations := make(map[string]int)
 	byOffset := make(map[int]swiftTypeInfo)
+	var enclosing []swiftTypeInfo
 	for i := 0; i < len(src); {
+		for len(enclosing) > 0 && i > enclosing[len(enclosing)-1].closeBrace {
+			enclosing = enclosing[:len(enclosing)-1]
+		}
 		if next := skipCommentsAndStrings(src, i); next != i {
 			i = next
 			continue
@@ -721,34 +728,48 @@ func collectSwiftTypeInfo(src, masked string) (map[string]swiftTypeInfo, map[int
 			i += keywordLen
 			continue
 		}
-		lookupName := name
-		if keyword == "extension" {
-			for j := afterName; j+1 < len(masked) && masked[j] == '.'; {
-				_, part, end := readIdent(masked, j+1)
-				if part == "" {
-					break
-				}
-				lookupName = part
-				j = end
-			}
-		}
 		open, parents := swiftTypeHeader(masked, afterName)
 		if open < 0 {
 			i = afterName
 			continue
 		}
-		disabled := false
+		closeBrace := findMatchingBrace(src, open)
+		if closeBrace < 0 {
+			i = open + 1
+			continue
+		}
+		fullName := name
+		if keyword == "extension" {
+			for j := afterName; j+1 < open && masked[j] == '.'; {
+				_, part, end := readIdent(masked, j+1)
+				if part == "" {
+					break
+				}
+				fullName += "." + part
+				j = end
+			}
+		} else if len(enclosing) > 0 {
+			fullName = enclosing[len(enclosing)-1].fullName + "." + name
+		}
+		disabled := len(enclosing) > 0 && enclosing[len(enclosing)-1].disabled
 		for _, attr := range parseSwiftAttributes(masked, findSwiftAttrStart(masked, i), i) {
 			if attr.Name == "Suite" && attr.Disabled {
 				disabled = true
 			}
 		}
-		info := swiftTypeInfo{name: name, lookupName: lookupName, keyword: keyword, openBrace: open, parents: parents, disabled: disabled}
+		info := swiftTypeInfo{name: name, fullName: fullName, keyword: keyword, openBrace: open, closeBrace: closeBrace, parents: parents, disabled: disabled}
 		byOffset[i] = info
 		if keyword != "extension" {
-			byName[name] = info
+			declarations[fullName]++
+			byName[fullName] = info
 		}
+		enclosing = append(enclosing, info)
 		i = open + 1
+	}
+	for name, count := range declarations {
+		if count > 1 {
+			delete(byName, name)
+		}
 	}
 	return byName, byOffset
 }
@@ -814,6 +835,19 @@ func swiftTypeHeader(src string, start int) (int, []string) {
 	return -1, nil
 }
 
+// swiftDisabledTypePrefix reports whether the target or any declared enclosing
+// type is disabled.
+func swiftDisabledTypePrefix(fullName string, types map[string]swiftTypeInfo) bool {
+	parts := strings.Split(fullName, ".")
+	for i := 1; i <= len(parts); i++ {
+		name := strings.Join(parts[:i], ".")
+		if types[name].disabled {
+			return true
+		}
+	}
+	return false
+}
+
 // isTestCaseParent recognizes only names that establish XCTest execution;
 // another parent may be a protocol unrelated to XCTestCase.
 func isTestCaseParent(parents []string) bool {
@@ -865,9 +899,11 @@ func scanSwiftDecls(src, masked string, lineOffsets []int) []swiftDecl {
 				depth++
 				entry := scopeEntry{name: info.name, depth: depth, parents: info.parents, disabled: info.disabled}
 				if info.keyword == "extension" {
-					declared, exists := typeByName[info.lookupName]
-					entry.disabled = exists && declared.disabled
-					entry.parents = declared.parents
+					declared, exists := typeByName[info.fullName]
+					entry.disabled = entry.disabled || swiftDisabledTypePrefix(info.fullName, typeByName)
+					if exists {
+						entry.parents = declared.parents
+					}
 					entry.eligible = !exists || declared.keyword == "class" && len(declared.parents) > 0
 				} else {
 					entry.eligible = info.keyword == "class" && len(info.parents) > 0

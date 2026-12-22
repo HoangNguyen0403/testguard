@@ -70,6 +70,33 @@ extension LoginTests.Helpers { func testA() {} }`, found: false},
 		{name: "private XCTest method is uncertain", source: `class LoginTests: XCTestCase { private func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
 		{name: "Objective-C private XCTest method is uncertain", source: `class LoginTests: XCTestCase { @objc private func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
 		{name: "private static Swift Testing method stays certain", source: `class LoginTests: XCTestCase { @Test private static func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "nested extension inherits its suite disable", source: `struct Outer { @Suite(.disabled()) struct Inner {} }
+struct Other { struct Inner {} }
+extension Outer.Inner { @Test func s1() {} }`, found: true, want: parser.TestUnit{Name: "s1", EmptyBody: true, NeverRuns: true}},
+		{name: "nested extension resolves the other same-named type", source: `struct Outer { struct Inner {} }
+struct Other { struct Inner {} }
+extension Other.Inner { @Test func s2() {} }`, found: true, want: parser.TestUnit{Name: "s2", EmptyBody: true}},
+		{name: "nested XCTest extension retains calls", source: `enum A { class Cases: XCTestCase {} }
+enum B { struct Cases {} }
+extension A.Cases { func testS3() { render() } }`, found: true, want: parser.TestUnit{Name: "testS3", Calls: []string{"render"}}},
+		{name: "nested XCTest extension is certain empty", source: `enum A { class Cases: XCTestCase {} }
+enum B { struct Cases {} }
+extension A.Cases { func testS4() {} }`, found: true, want: parser.TestUnit{Name: "testS4", EmptyBody: true}},
+		{name: "nested struct extension is not a test", source: `enum A { class Cases: XCTestCase {} }
+enum B { struct Cases {} }
+extension B.Cases { func testS5() {} }`, found: false},
+		{name: "nested extension inherits outer suite disable", source: `@Suite(.disabled()) struct Top { struct Sub {} }
+extension Top.Sub { @Test func s6() {} }`, found: true, want: parser.TestUnit{Name: "s6", EmptyBody: true, NeverRuns: true}},
+		{name: "type nested in an extension inherits suite disable", source: `@Suite(.disabled()) struct Top {}
+extension Top { struct Late { @Test func s7() {} } }`, found: true, want: parser.TestUnit{Name: "s7", EmptyBody: true, NeverRuns: true}},
+		{name: "unknown nested extension remains uncertain", source: `enum A {}
+extension A.Unknown { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
+		{name: "multiply declared extension target remains uncertain", source: `#if DEBUG
+enum D { class Cases: XCTestCase {} }
+#else
+enum D { struct Cases {} }
+#endif
+extension D.Cases { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
 		{name: "unknown nested extension stays uncertain", source: `class LoginTests: XCTestCase { }
 extension LoginTests.Unknown { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
 		{name: "calls ignore comments", source: "@Test func a() {\n // check() later\n render() /* open() */\n}", found: true, want: parser.TestUnit{Name: "a", Calls: []string{"render"}}},

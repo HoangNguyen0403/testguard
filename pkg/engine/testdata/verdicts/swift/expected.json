@@ -1,5 +1,5 @@
 {
-  "analyzed_tests": 33,
+  "analyzed_tests": 36,
   "cases": [
     {"path": "VerdictsTests.swift", "line": 3, "kind": "empty", "verdict": "empty_test"},
     {"path": "VerdictsTests.swift", "line": 4, "kind": "comment_only", "verdict": "empty_test"},
@@ -46,6 +46,9 @@
     {"path": "RunnerTests.swift", "line": 9, "kind": "not_a_test", "verdict": "none"},
     {"path": "VerdictsTests.swift", "line": 98, "kind": "not_a_test", "verdict": "none"},
     {"path": "VerdictsTests.swift", "line": 99, "kind": "not_a_test", "verdict": "none"},
-    {"path": "VerdictsTests.swift", "line": 100, "kind": "uncertain_type", "verdict": "no_check_found", "calls": []}
+    {"path": "VerdictsTests.swift", "line": 100, "kind": "uncertain_type", "verdict": "no_check_found", "calls": []},
+    {"path": "VerdictsTests.swift", "line": 105, "kind": "skipped", "verdict": "none"},
+    {"path": "VerdictsTests.swift", "line": 109, "kind": "note", "verdict": "no_check_found", "calls": ["render"]},
+    {"path": "VerdictsTests.swift", "line": 112, "kind": "skipped", "verdict": "none"}
   ]
 }
