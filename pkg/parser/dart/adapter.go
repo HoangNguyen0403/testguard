@@ -58,6 +58,8 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	assertingMethods := findAssertingMethods(src)
 	receivers := findDartReceivers(masked)
 	groups := findDartGroups(src)
+	librarySkipped := hasLibrarySkip(src)
+	skippedGroups := findSkippedGroups(src)
 	lineOffsets := []int{0}
 	for i := range len(src) {
 		if src[i] == '\n' {
@@ -169,6 +171,11 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 				RawBody:    body,
 				Assertions: assertions,
 				Scope:      computeScope(groups, offset+loc[0]),
+				EmptyBody:  parser.IsBlank(src[openBrace+1 : closeBrace]),
+				NeverRuns:  testNeverRuns(src, offset+loc[0], librarySkipped, skippedGroups),
+			}
+			if len(assertions) == 0 {
+				unit.Calls = parser.ListCalls(masked[openBrace+1:closeBrace], parser.CallSyntaxDart)
 			}
 
 			units = append(units, unit)
@@ -236,6 +243,10 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 				RawBody:    rawExpr,
 				Assertions: assertions,
 				Scope:      computeScope(groups, offset+loc[0]),
+				NeverRuns:  testNeverRuns(src, offset+loc[0], librarySkipped, skippedGroups),
+			}
+			if len(assertions) == 0 {
+				unit.Calls = parser.ListCalls(masked[exprStart:exprEnd], parser.CallSyntaxDart)
 			}
 
 			units = append(units, unit)
