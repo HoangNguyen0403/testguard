@@ -85,6 +85,21 @@ func isLinkedGitWorktree(dir string) bool {
 	return strings.HasPrefix(content, "gitdir:") && strings.Contains(content, "/worktrees/")
 }
 
+// isDefaultExcludedDirectoryName reports whether a directory is skipped unless
+// the user names it. testdata is included because test runners load it as input
+// for tests instead of executing it, so its files are fixtures rather than
+// tests; naming the directory or a path inside it still scans it.
+func isDefaultExcludedDirectoryName(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch name {
+	case "node_modules", "vendor", "third_party", "testdata", "build", "dist":
+		return true
+	}
+	return false
+}
+
 // isGeneratedByAdapter reports whether the adapter that owns a file's extension
 // considers it generated. Discovery therefore needs no language switch and no
 // adapter can be skipped silently: an extension with no owner is never a
@@ -331,7 +346,7 @@ func DiscoverScope(paths []string, adapters []parser.LanguageAdapter, failTraver
 			if d.IsDir() {
 				if path != trimmed {
 					name := d.Name()
-					if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "third_party" || name == "build" || name == "dist" {
+					if isDefaultExcludedDirectoryName(name) {
 						norm := normalizePath(path)
 						if !excludedMap[norm] {
 							excludedMap[norm] = true
