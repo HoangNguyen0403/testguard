@@ -595,6 +595,60 @@ func TestWriteMarkdownReport(t *testing.T) {
 	}
 }
 
+func TestReportsListOneEntryPerNote(t *testing.T) {
+	report := models.NewScanReport()
+	report.Analysis.Status = "complete"
+	report.Analysis.Reason = "analyzed"
+	report.Findings = []models.Violation{
+		noteAt("a_test.go", 10, "render", "load"),
+		noteAt("a_test.go", 20, "load", "render"),
+		noteAt("b_test.go", 30),
+	}
+
+	var term bytes.Buffer
+	if _, err := reporter.NewTerminalReporter(&term).Render(report); err != nil {
+		t.Fatalf("unexpected terminal render error: %v", err)
+	}
+	if !strings.Contains(term.String(), "NO CHECK FOUND: 3 test(s) in 2 group(s)") {
+		t.Fatalf("expected the notes to be grouped in the terminal, got: %s", term.String())
+	}
+
+	var jsonBuf bytes.Buffer
+	if err := reporter.WriteJSONReport(&jsonBuf, report); err != nil {
+		t.Fatalf("unexpected JSON write error: %v", err)
+	}
+	var parsed struct {
+		Findings []struct {
+			Evidence *struct {
+				Verdict string `json:"verdict"`
+			} `json:"evidence"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal(jsonBuf.Bytes(), &parsed); err != nil {
+		t.Fatalf("failed to parse JSON report: %v", err)
+	}
+	if len(parsed.Findings) != 3 {
+		t.Fatalf("expected one JSON entry per note, got %d", len(parsed.Findings))
+	}
+	for i, finding := range parsed.Findings {
+		if finding.Evidence == nil || finding.Evidence.Verdict != string(models.VerdictNoCheckFound) {
+			t.Errorf("JSON entry %d lost its note evidence: %+v", i, finding)
+		}
+	}
+
+	reportPath := filepath.Join(t.TempDir(), "report.md")
+	if err := reporter.WriteMarkdownReport(reportPath, report); err != nil {
+		t.Fatalf("unexpected markdown write error: %v", err)
+	}
+	content, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("failed reading written report: %v", err)
+	}
+	if got := strings.Count(string(content), "No check found in test."); got != 3 {
+		t.Errorf("expected one markdown entry per note, got %d in: %s", got, content)
+	}
+}
+
 func TestWriterErrorPropagation(t *testing.T) {
 	report := models.NewScanReport()
 	report.Analysis.Status = "complete"
