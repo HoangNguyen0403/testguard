@@ -241,7 +241,7 @@ func TestCLIPreRunEParserClassification(t *testing.T) {
 
 func TestCLIConsoleMarkdownWriteFailureExits2(t *testing.T) {
 	tmpDir := t.TempDir()
-	_ = os.WriteFile(filepath.Join(tmpDir, "sample_test.go"), []byte("package test\nimport \"testing\"\nfunc TestSample(t *testing.T) {\n  _ = 1 + 1\n}\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "sample_test.go"), []byte("package test\nimport \"testing\"\nfunc TestSample(t *testing.T) {\n}\n"), 0644)
 
 	blockedPath := filepath.Join(tmpDir, "blocked")
 	_ = os.WriteFile(blockedPath, []byte("not a directory"), 0644)
@@ -265,8 +265,8 @@ func TestCLIConsoleMarkdownWriteFailureExits2(t *testing.T) {
 func TestCLIConsoleExportFailureSuppressesArtifactClaim(t *testing.T) {
 	tmpDir := t.TempDir()
 	for name, body := range map[string]string{
-		"a_test.go": "package test\nimport \"testing\"\nfunc TestA(t *testing.T) {\n  _ = 1 + 1\n}\n",
-		"b_test.go": "package test\nimport \"testing\"\nfunc TestB(t *testing.T) {\n  _ = 2 + 2\n}\n",
+		"a_test.go": "package test\nimport \"testing\"\nfunc TestA(t *testing.T) {\n}\n",
+		"b_test.go": "package test\nimport \"testing\"\nfunc TestB(t *testing.T) {\n}\n",
 	} {
 		_ = os.WriteFile(filepath.Join(tmpDir, name), []byte(body), 0644)
 	}
@@ -417,5 +417,228 @@ func TestCLICompleteScanJSON(t *testing.T) {
 	policy := parsed["policy"].(map[string]interface{})
 	if policy["status"] != "no_blocker" || policy["blocker_count"] != float64(0) {
 		t.Errorf("expected no_blocker, got %+v", policy)
+	}
+}
+
+// writeScanFiles writes every named file into a fresh directory.
+func writeScanFiles(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
+			t.Fatalf("could not write %s: %v", name, err)
+		}
+	}
+	return dir
+}
+
+// noteOnlySource holds one test that yields exactly one zero-assertion note.
+const noteOnlySource = `package notes
+
+import "testing"
+
+func TestRendersReceipt(t *testing.T) {
+	render()
+}
+`
+
+// TestNotesNeverChangeExitCode pins that a no_check_found note never changes
+// the exit code, with or without --fail-on-warning, in a clean, a Warning and a
+// Blocker scope.
+func TestNotesNeverChangeExitCode(t *testing.T) {
+	cleanSource := `package notes
+
+import "testing"
+
+func TestDoublesPrice(t *testing.T) {
+	if got := 1 + 1; got != 2 {
+		t.Fatalf("got %d", got)
+	}
+}
+`
+	warningSource := `package notes
+
+import "testing"
+
+func TestDoubledPriceA(t *testing.T) {
+	if got := 1 + 1; got != 2 {
+		t.Fatalf("got %d", got)
+	}
+}
+
+func TestDoubledPriceB(t *testing.T) {
+	if got := 1 + 1; got != 2 {
+		t.Fatalf("got %d", got)
+	}
+}
+`
+	blockerSource := `package notes
+
+import "testing"
+
+func TestEmptyCart(t *testing.T) {
+}
+`
+	scopes := []struct {
+		name     string
+		source   string
+		wantExit [2]int
+	}{
+		{"clean", cleanSource, [2]int{0, 0}},
+		{"warning", warningSource, [2]int{0, 1}},
+		{"blocker", blockerSource, [2]int{1, 1}},
+	}
+
+	for _, scope := range scopes {
+		for _, withNote := range []bool{false, true} {
+			files := map[string]string{"scope_test.go": scope.source}
+			if withNote {
+				files["notes_test.go"] = noteOnlySource
+			}
+			dir := writeScanFiles(t, files)
+			for _, failOnWarning := range []bool{false, true} {
+				args := []string{dir}
+				if failOnWarning {
+					args = append([]string{"--fail-on-warning"}, args...)
+				}
+				label := scope.name
+				if withNote {
+					label += "+note"
+				}
+				if failOnWarning {
+					label += " --fail-on-warning"
+				}
+				_, stderr, exitCode := helperProcess(t, args...)
+				want := scope.wantExit[0]
+				if failOnWarning {
+					want = scope.wantExit[1]
+				}
+				if exitCode != want {
+					t.Errorf("%s: expected exit code %d, got %d (stderr: %s)", label, want, exitCode, stderr)
+				}
+			}
+		}
+	}
+
+	// The extra file must really be the note this test claims it is.
+	dir := writeScanFiles(t, map[string]string{"notes_test.go": noteOnlySource})
+	stdout, stderr, exitCode := helperProcess(t, "--json", dir)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0 for a note-only scope, got %d (stderr: %s)", exitCode, stderr)
+	}
+	var report struct {
+		Findings []struct {
+			RuleID   string `json:"rule_id"`
+			Evidence *struct {
+				Verdict string `json:"verdict"`
+			} `json:"evidence"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("stdout must be valid JSON: %v (stdout: %s)", err, stdout)
+	}
+	if len(report.Findings) != 1 {
+		t.Fatalf("expected exactly 1 finding from the note file, got %+v", report.Findings)
+	}
+	finding := report.Findings[0]
+	if finding.RuleID != "GUARD-UNIV-ZERO" || finding.Evidence == nil || finding.Evidence.Verdict != "no_check_found" {
+		t.Errorf("expected exactly one no_check_found note, got %+v", finding)
+	}
+}
+
+// TestIgnoreDirectiveCoversBothVerdicts pins that one directive above a test
+// silences whichever verdict that test would otherwise receive.
+func TestIgnoreDirectiveCoversBothVerdicts(t *testing.T) {
+	const tests = `func TestEmptyCart(t *testing.T) {
+}
+
+func TestRendersReceipt(t *testing.T) {
+	render()
+}
+`
+	undirected := writeScanFiles(t, map[string]string{"case_test.go": "package notes\n\nimport \"testing\"\n\n" + tests})
+	directed := writeScanFiles(t, map[string]string{"case_test.go": `package notes
+
+import "testing"
+
+// testguard:ignore GUARD-UNIV-ZERO reason: covered by the acceptance run
+func TestEmptyCart(t *testing.T) {
+}
+
+// testguard:ignore GUARD-UNIV-ZERO reason: covered by the acceptance run
+func TestRendersReceipt(t *testing.T) {
+	render()
+}
+`})
+
+	cases := []struct {
+		name     string
+		dir      string
+		want     int
+		wantExit int
+	}{
+		{"without directive", undirected, 2, 1},
+		{"with directive", directed, 0, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, exitCode := helperProcess(t, "--json", tc.dir)
+			if exitCode != tc.wantExit {
+				t.Errorf("expected exit code %d, got %d (stderr: %s)", tc.wantExit, exitCode, stderr)
+			}
+			var report struct {
+				Findings []struct {
+					RuleID string `json:"rule_id"`
+				} `json:"findings"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatalf("stdout must be valid JSON: %v (stdout: %s)", err, stdout)
+			}
+			count := 0
+			for _, finding := range report.Findings {
+				if finding.RuleID == "GUARD-UNIV-ZERO" {
+					count++
+				}
+			}
+			if count != tc.want {
+				t.Errorf("expected %d GUARD-UNIV-ZERO findings, got %d (%+v)", tc.want, count, report.Findings)
+			}
+		})
+	}
+}
+
+// TestEvidenceOnlyOnZeroVerdicts pins that a report without a zero-assertion
+// finding carries no evidence object on any other rule.
+func TestEvidenceOnlyOnZeroVerdicts(t *testing.T) {
+	dir := writeScanFiles(t, map[string]string{"skip_test.go": `package notes
+
+import "testing"
+
+func TestSkippedAfterCheck(t *testing.T) {
+	t.Skip("later")
+	if 1 != 1 {
+		t.Fatal("fail")
+	}
+}
+`})
+
+	stdout, stderr, exitCode := helperProcess(t, "--json", dir)
+	if exitCode != 0 {
+		t.Errorf("expected exit code 0, got %d (stderr: %s)", exitCode, stderr)
+	}
+	var report struct {
+		Findings []struct {
+			RuleID string `json:"rule_id"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatalf("stdout must be valid JSON: %v (stdout: %s)", err, stdout)
+	}
+	if len(report.Findings) != 1 || report.Findings[0].RuleID != "GUARD-UNIV-SKIP" {
+		t.Fatalf("expected exactly one GUARD-UNIV-SKIP finding, got %+v", report.Findings)
+	}
+	if strings.Contains(stdout, `"evidence"`) {
+		t.Errorf("a finding without a zero-assertion verdict must not carry evidence, got %s", stdout)
 	}
 }

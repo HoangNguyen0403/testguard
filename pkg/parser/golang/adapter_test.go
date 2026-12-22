@@ -1953,3 +1953,219 @@ func TestBuiltinNotHelper(t *testing.T) {
 		t.Errorf("expected 0 assertions for print(t), got %v", unitMap["TestBuiltinNotHelper"].Assertions)
 	}
 }
+
+// probeTest wraps a body in a Go test declaration whose imports cover the
+// qualified calls the listing table uses.
+func probeTest(body string) string {
+	return "package probe\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestProbe(t *testing.T) {\n" + body + "\n}\n"
+}
+
+func TestGoAdapterEmptyBody(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"no statements", "", true},
+		{"whitespace only", "\n\t", true},
+		{"one comment", "// later", true},
+		{"trailing comment", "_ = 1 // keep", false},
+		{"logging call", `t.Log("x")`, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := golang.NewAdapter().LocateTests([]byte(probeTest(tc.body)), "probe_test.go")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(units) != 1 {
+				t.Fatalf("expected 1 unit, got %d", len(units))
+			}
+			if units[0].EmptyBody != tc.want {
+				t.Errorf("expected EmptyBody %v, got %v", tc.want, units[0].EmptyBody)
+			}
+			if units[0].NeverRuns {
+				t.Errorf("expected NeverRuns false for Go, got true")
+			}
+		})
+	}
+}
+
+func TestGoAdapterUnfollowedCalls(t *testing.T) {
+	cases := []struct {
+		name   string
+		source string
+		want   []string
+	}{
+		{
+			name:   "qualified and bare calls in source order, listed once",
+			source: probeTest("\tfmt.Println(\"a\")\n\trender()\n\tfmt.Println(\"b\")"),
+			want:   []string{"fmt.Println", "render"},
+		},
+		{
+			name:   "a call that is only an argument is not listed separately",
+			source: probeTest("\tprocess(load(\"a\"))"),
+			want:   []string{"process"},
+		},
+		{
+			name:   "a chain is named after its first call",
+			source: probeTest("\tnewRequest().withHeader(\"a\").send()"),
+			want:   []string{"newRequest"},
+		},
+		{
+			name:   "a callback is read after the call it is passed to",
+			source: probeTest("\twithTemp(func(dir string) {\n\t\twrite(dir)\n\t})"),
+			want:   []string{"withTemp", "write"},
+		},
+		{
+			name:   "only calls receiving the handle survive",
+			source: probeTest("\tcfg := load(\"a\")\n\trunCase(t, cfg)"),
+			want:   []string{"runCase"},
+		},
+		{
+			name:   "a chain receives the handle when any link does",
+			source: probeTest("\topen(\"a\")\n\tnewSuite().run(t)"),
+			want:   []string{"newSuite"},
+		},
+		{
+			name: "a subtest function passed by name receives the handle",
+			source: "package probe\n\nimport \"testing\"\n\nfunc sharedCase(t *testing.T) {}\n\n" +
+				"func TestProbe(t *testing.T) {\n\topen(\"a\")\n\tfor _, name := range names {\n\t\tt.Run(name, sharedCase)\n\t}\n}\n",
+			want: []string{"sharedCase"},
+		},
+		{
+			name:   "a handle method is left out but its arguments are read",
+			source: probeTest("\tt.Log(render())"),
+			want:   []string{"render"},
+		},
+		{
+			name:   "predeclared calls are left out except panic",
+			source: probeTest("\tif len(names) == 0 {\n\t\tpanic(\"no names\")\n\t}"),
+			want:   []string{"panic"},
+		},
+		{
+			name:   "a conversion is left out but its argument is read",
+			source: probeTest("\t_ = []byte(readName())"),
+			want:   []string{"readName"},
+		},
+		{
+			name:   "defer and go read their function literal bodies",
+			source: probeTest("\tdefer func() {\n\t\tcleanup()\n\t}()\n\tgo func() {\n\t\tworker()\n\t}()"),
+			want:   []string{"cleanup", "worker"},
+		},
+		{
+			name:   "a guarded function literal reads its arguments after its body",
+			source: probeTest("\tgo func(n int) {\n\t\twork(n)\n\t}(next())"),
+			want:   []string{"work", "next"},
+		},
+		{
+			name:   "a deferred function literal reads its arguments after its body",
+			source: probeTest("\tdefer func(n int) {\n\t\twork(n)\n\t}(next())"),
+			want:   []string{"work", "next"},
+		},
+		{
+			name:   "generic instantiation is not part of the name",
+			source: probeTest("\tdecode[Config](data)"),
+			want:   []string{"decode"},
+		},
+		{
+			name:   "a call on a composite literal uses the method name",
+			source: probeTest("\tstruct{ ready bool }{}.reset()"),
+			want:   []string{"reset"},
+		},
+		{
+			name: "a file-level function named like a predeclared one is a call",
+			source: "package probe\n\nimport \"testing\"\n\nfunc len(xs []int) int { return 0 }\n\n" +
+				"func TestProbe(t *testing.T) {\n\tlen(nil)\n}\n",
+			want: []string{"len"},
+		},
+		{
+			name:   "a func literal parameter of testing type is the handle",
+			source: probeTest("\tt.Run(\"sub\", func(t *testing.T) {\n\t\tleaf(t)\n\t})"),
+			want:   []string{"leaf"},
+		},
+		{
+			name:   "a shadowed handle is an ordinary receiver",
+			source: probeTest("\t{\n\t\tt := newHarness()\n\t\tt.Log(\"x\")\n\t}"),
+			want:   []string{"newHarness", "t.Log"},
+		},
+		{
+			name:   "a subtest method value receives the handle",
+			source: probeTest("\topen(\"a\")\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, tc.run)\n\t}"),
+			want:   []string{"tc.run"},
+		},
+		{
+			name:   "no calls when a check was recognised",
+			source: probeTest("\tif got := add(1, 1); got != 2 {\n\t\tt.Errorf(\"got %d\", got)\n\t}"),
+			want:   nil,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := golang.NewAdapter().LocateTests([]byte(tc.source), "probe_test.go")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(units) != 1 {
+				t.Fatalf("expected 1 unit, got %d", len(units))
+			}
+			got := units[0].Calls
+			if len(got) != len(tc.want) {
+				t.Fatalf("expected calls %v, got %v", tc.want, got)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("expected calls %v, got %v", tc.want, got)
+				}
+			}
+		})
+	}
+}
+
+func TestGoAdapterSuiteMethodUnfollowedCalls(t *testing.T) {
+	source := []byte(`package probe
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type ProbeSuite struct {
+	suite.Suite
+}
+
+func TestProbe(t *testing.T) {
+	suite.Run(t, new(ProbeSuite))
+}
+
+func (s *ProbeSuite) TestPrepare() {
+	s.prepare()
+	s.T().Log("x")
+}
+`)
+	units, err := golang.NewAdapter().LocateTests(source, "probe_test.go")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var suiteUnit *parser.TestUnit
+	for i := range units {
+		if units[i].Name == "ProbeSuite.TestPrepare" {
+			suiteUnit = &units[i]
+		}
+	}
+	if suiteUnit == nil {
+		t.Fatalf("expected the suite method to be located, got %+v", units)
+	}
+	want := []string{"s.prepare"}
+	if len(suiteUnit.Calls) != len(want) {
+		t.Fatalf("expected calls %v, got %v", want, suiteUnit.Calls)
+	}
+	for i := range want {
+		if suiteUnit.Calls[i] != want[i] {
+			t.Fatalf("expected calls %v, got %v", want, suiteUnit.Calls)
+		}
+	}
+}

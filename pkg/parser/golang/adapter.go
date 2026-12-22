@@ -1480,6 +1480,7 @@ func buildTestUnit(
 	kind string,
 	name string,
 	assertions []string,
+	calls []string,
 	fileImports map[string]string,
 ) parser.TestUnit {
 	declStart := fset.Position(fn.Pos())
@@ -1507,6 +1508,8 @@ func buildTestUnit(
 		Kind:        kind,
 		RawBody:     rawBody,
 		Assertions:  assertions,
+		EmptyBody:   len(fn.Body.List) == 0,
+		Calls:       calls,
 		ASTDecl:     fn,
 		FileSet:     fset,
 		FileImports: fileImports,
@@ -1651,7 +1654,7 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 				nil,
 				sameFileExpectTypes,
 			)
-			units = append(units, buildTestUnit(fn, fset, source, srcLen, filePath, kind, fn.Name.Name, assertions, imports.localNames))
+			units = append(units, buildTestUnit(fn, fset, source, srcLen, filePath, kind, fn.Name.Name, assertions, unfollowedCalls(fn, testParams, nil, imports, assertions), imports.localNames))
 			continue
 		}
 
@@ -1673,7 +1676,7 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			suiteGomockFields[recvTypeName],
 			sameFileExpectTypes,
 		)
-		units = append(units, buildTestUnit(fn, fset, source, srcLen, filePath, "unit", unitName, assertions, imports.localNames))
+		units = append(units, buildTestUnit(fn, fset, source, srcLen, filePath, "unit", unitName, assertions, unfollowedCalls(fn, nil, recvParam, imports, assertions), imports.localNames))
 	}
 
 	return units, nil

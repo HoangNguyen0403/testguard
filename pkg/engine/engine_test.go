@@ -292,9 +292,9 @@ func TestEngineParseFailureMalformedGo(t *testing.T) {
 
 func TestEngineIncompletePlusBlockerPrecedence(t *testing.T) {
 	tmpDir := t.TempDir()
-	// File 1: Blocker (zero assertions)
+	// File 1: Blocker (empty test body)
 	fileBlocker := filepath.Join(tmpDir, "zero_assert_test.go")
-	_ = os.WriteFile(fileBlocker, []byte("package test\nimport \"testing\"\nfunc TestZero(t *testing.T) {\n  _ = 1 + 1\n}\n"), 0644)
+	_ = os.WriteFile(fileBlocker, []byte("package test\nimport \"testing\"\nfunc TestZero(t *testing.T) {\n}\n"), 0644)
 
 	// File 2: Syntax error
 	fileBroken := filepath.Join(tmpDir, "broken_syntax_test.go")
@@ -659,14 +659,17 @@ void main() {
 			len(resMixed.Report.Findings), resMixed.Report.Findings)
 	}
 	finding := resMixed.Report.Findings[0]
-	if finding.RuleID != "GUARD-UNIV-ZERO" || finding.Severity != models.SeverityBlocker {
-		t.Errorf("expected retained GUARD-UNIV-ZERO blocker, got rule=%s severity=%s", finding.RuleID, finding.Severity)
+	if finding.RuleID != "GUARD-UNIV-ZERO" || finding.Severity != models.SeverityAdvisory {
+		t.Errorf("expected retained GUARD-UNIV-ZERO advisory, got rule=%s severity=%s", finding.RuleID, finding.Severity)
+	}
+	if finding.Evidence == nil || finding.Evidence.Verdict != models.VerdictNoCheckFound {
+		t.Fatalf("expected no_check_found evidence, got %+v", finding.Evidence)
 	}
 	if !strings.HasSuffix(finding.FilePath, "good_test.dart") {
 		t.Errorf("expected finding located in good_test.dart, got %s", finding.FilePath)
 	}
-	if resMixed.Report.Policy.BlockerCount != 1 || resMixed.Report.Policy.Status != "blocker_found" {
-		t.Errorf("expected policy blocker_count=1/blocker_found, got %+v", resMixed.Report.Policy)
+	if resMixed.Report.Policy.BlockerCount != 0 || resMixed.Report.Policy.Status != "no_blocker" {
+		t.Errorf("expected policy blocker_count=0/no_blocker, got %+v", resMixed.Report.Policy)
 	}
 }
 
@@ -1083,11 +1086,14 @@ func TestDisjointReceiverReuse(t *testing.T) {
 		t.Fatalf("expected exactly 1 zero-assertion finding, got %d (%+v)", len(res.Report.Findings), res.Report.Findings)
 	}
 	finding := res.Report.Findings[0]
-	if finding.RuleID != "GUARD-UNIV-ZERO" || finding.Severity != models.SeverityBlocker {
-		t.Errorf("expected GUARD-UNIV-ZERO blocker, got rule=%s severity=%s", finding.RuleID, finding.Severity)
+	if finding.RuleID != "GUARD-UNIV-ZERO" || finding.Severity != models.SeverityAdvisory {
+		t.Errorf("expected GUARD-UNIV-ZERO advisory, got rule=%s severity=%s", finding.RuleID, finding.Severity)
 	}
-	if res.Report.Policy.BlockerCount != 1 || res.Report.ExitCode != 1 {
-		t.Errorf("expected blocker_count 1/exit 1, got %+v exit=%d", res.Report.Policy, res.Report.ExitCode)
+	if finding.Evidence == nil || finding.Evidence.Verdict != models.VerdictNoCheckFound {
+		t.Fatalf("expected no_check_found evidence, got %+v", finding.Evidence)
+	}
+	if res.Report.Policy.BlockerCount != 0 || res.Report.Policy.Status != "no_blocker" || res.Report.ExitCode != 0 {
+		t.Errorf("expected no_blocker/exit 0, got %+v exit=%d", res.Report.Policy, res.Report.ExitCode)
 	}
 }
 

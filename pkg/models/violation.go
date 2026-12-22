@@ -12,6 +12,26 @@ const (
 	SeverityAdvisory Severity = "Advisory"
 )
 
+// Verdict names what a finding claims about a test.
+type Verdict string
+
+const (
+	// VerdictEmptyTest marks a test whose body has no statements.
+	VerdictEmptyTest Verdict = "empty_test"
+	// VerdictNoCheckFound marks a test in which no check was recognised. The
+	// test may still check something inside a call that was not fully followed.
+	VerdictNoCheckFound Verdict = "no_check_found"
+)
+
+// Evidence records what the analyzer observed, so a reader can judge a finding
+// that is not certain on its own.
+type Evidence struct {
+	Verdict Verdict `json:"verdict"`
+	// UnfollowedCalls names the calls that were not fully followed, in source
+	// order. It is an empty list, never null, when there is nothing to name.
+	UnfollowedCalls []string `json:"unfollowed_calls"`
+}
+
 // Violation represents an individual test quality or boundary violation found in a source file.
 type Violation struct {
 	RuleID     string   `json:"rule_id"`
@@ -21,4 +41,7 @@ type Violation struct {
 	Column     int      `json:"column"`
 	Message    string   `json:"message"`
 	Suggestion string   `json:"suggestion"`
+	// Evidence is set only by findings whose certainty depends on what the
+	// analyzer could observe; a rule that does not set it omits the field.
+	Evidence *Evidence `json:"evidence,omitempty"`
 }
