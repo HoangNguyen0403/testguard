@@ -47,4 +47,12 @@ void main() {
     await tester.pumpWidget(const App());
   });
   test('callback by name', shared);
+  test('d3', () {},
+    // https://github.com/x/y/issues/1
+    skip: true);
+  group('g', () {
+    test('d4', () {});
+  },
+    // broken since 3.0
+    skip: 'later');
 }

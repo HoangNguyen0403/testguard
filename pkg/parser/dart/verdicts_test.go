@@ -57,6 +57,11 @@ func TestLocateTestsEmptyBody(t *testing.T) {
 			source: "void main() {\n  test('a', () {}, skip: true);\n}\n",
 			want:   true,
 		},
+		{
+			name:   "d7 comment disguising skip does not skip empty body",
+			source: "void main() {\n  test('d7', () {}, /* skip: true */ tags: 'x');\n}\n",
+			want:   true,
+		},
 	}
 	adapter := dart.NewAdapter()
 	for _, tc := range tests {
@@ -102,6 +107,16 @@ func TestLocateTestsNeverRuns(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "empty skip string",
+			source: "void main() {\n  test('a', () {}, skip: '');\n}\n",
+			want:   true,
+		},
+		{
+			name:   "interpolated skip string",
+			source: "void main() {\n  test('a', () {}, skip: 'later ${reason}');\n}\n",
+			want:   true,
+		},
+		{
 			name:   "skip false",
 			source: "void main() {\n  test('a', () { render(); }, skip: false);\n}\n",
 			want:   false,
@@ -129,6 +144,41 @@ func TestLocateTestsNeverRuns(t *testing.T) {
 		{
 			name:   "skip named argument of another call",
 			source: "void main() {\n  test('a', () { render(); }, options(1, skip: true));\n}\n",
+			want:   false,
+		},
+		{
+			name:   "d1 comment before skip name",
+			source: "void main() {\n  test('d1', () {}, /* issue 123 */ skip: true);\n}\n",
+			want:   true,
+		},
+		{
+			name:   "d2 comment inside skip name",
+			source: "void main() {\n  test('d2', () {}, skip /* issue 123 */: true);\n}\n",
+			want:   true,
+		},
+		{
+			name:   "d3 line comment before skip name",
+			source: "void main() {\n  test('d3', () {},\n    // https://github.com/x/y/issues/1\n    skip: true);\n}\n",
+			want:   true,
+		},
+		{
+			name:   "d4 group line comment before skip name",
+			source: "void main() {\n  group('g', () { test('d4', () {}); },\n    // broken since 3.0\n    skip: 'later');\n}\n",
+			want:   true,
+		},
+		{
+			name:   "d5 trailing line comment after skip",
+			source: "void main() {\n  test('d5', () {}, skip: true, // flaky\n  );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "d6 comment after skip colon",
+			source: "void main() {\n  test('d6', () {}, skip: /* why */ 'later');\n}\n",
+			want:   true,
+		},
+		{
+			name:   "d7 comment disguising skip",
+			source: "void main() {\n  test('d7', () { render(); }, /* skip: true */ tags: 'x');\n}\n",
 			want:   false,
 		},
 		{

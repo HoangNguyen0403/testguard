@@ -4,7 +4,7 @@ import "strings"
 
 // testNeverRuns reports only unconditional skip markers attached to a test,
 // an enclosing group, or the library's leading annotations.
-func testNeverRuns(src string, testOffset int, librarySkipped bool, groups []dartGroup) bool {
+func testNeverRuns(src, masked string, testOffset int, librarySkipped bool, groups []dartGroup) bool {
 	if librarySkipped {
 		return true
 	}
@@ -17,7 +17,7 @@ func testNeverRuns(src string, testOffset int, librarySkipped bool, groups []dar
 	if callClose < 0 {
 		return false
 	}
-	if hasAlwaysSkip(src[callOpen+1 : callClose]) {
+	if hasAlwaysSkip(masked[callOpen+1 : callClose]) {
 		return true
 	}
 	for _, group := range groups {
@@ -30,7 +30,7 @@ func testNeverRuns(src string, testOffset int, librarySkipped bool, groups []dar
 
 // findSkippedGroups returns ranges of skipped group calls so tests inside the
 // full call are marked even when the callback is an expression.
-func findSkippedGroups(src string) []dartGroup {
+func findSkippedGroups(src, masked string) []dartGroup {
 	var skipped []dartGroup
 	for i := 0; i < len(src); {
 		next := skipDartLexeme(src, i)
@@ -43,7 +43,7 @@ func findSkippedGroups(src string) []dartGroup {
 			if open < len(src) && src[open] == '(' {
 				close := findMatchingParen(src, open)
 				if close > open {
-					if hasAlwaysSkip(src[open+1 : close]) {
+					if hasAlwaysSkip(masked[open+1 : close]) {
 						skipped = append(skipped, dartGroup{start: open, end: close})
 					}
 					i = open + 1
@@ -79,7 +79,7 @@ func hasAlwaysSkip(args string) bool {
 		}
 		value := skipWhitespaceAndOnlyComments(args, colon+1)
 		if strings.HasPrefix(args[value:], "true") && (value+4 == end || !isIdentPart(args[value+4])) {
-			if skipWhitespaceAndOnlyComments(args, value+4) == end {
+			if skipWhitespaceAndOnlyComments(args, value+4) >= end {
 				return true
 			}
 		}
@@ -104,7 +104,7 @@ func hasAlwaysSkip(args string) bool {
 			count++
 			value = next
 		}
-		if count > 0 && skipWhitespaceAndOnlyComments(args, value) == end {
+		if count > 0 && skipWhitespaceAndOnlyComments(args, value) >= end {
 			return true
 		}
 	}
