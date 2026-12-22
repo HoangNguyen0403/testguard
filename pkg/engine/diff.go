@@ -61,7 +61,7 @@ func CollectDiffFiles(repoRoot, baseRef string) ([]string, error) {
 	var result []string
 	for relPath := range fileSet {
 		absPath := filepath.Join(repoRoot, relPath)
-		if fi, err := os.Stat(absPath); err == nil && !fi.IsDir() {
+		if fi, err := os.Lstat(absPath); err == nil && fi.Mode().IsRegular() {
 			result = append(result, absPath)
 		}
 	}

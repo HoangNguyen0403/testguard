@@ -120,6 +120,39 @@ func assertExclusions(t *testing.T, res *engine.Result, want ...string) {
 	}
 }
 
+func TestDiffIgnoresSymlinkedChangedFiles(t *testing.T) {
+	repo := evalScopeDir(t, initGitRepo(t))
+	runGit(t, repo, "commit", "--allow-empty", "-m", "initial")
+	liveFile := filepath.Join(repo, "live_test.go")
+	writeScopeFixture(t, liveFile, goScopeTestBody)
+	testdataDir := filepath.Join(repo, "testdata")
+	if err := os.MkdirAll(testdataDir, 0755); err != nil {
+		t.Fatalf("create testdata directory: %v", err)
+	}
+
+	adjacentAlias := filepath.Join(repo, "alias_test.go")
+	if err := os.Symlink("live_test.go", adjacentAlias); err != nil {
+		t.Skipf("symlinks unavailable in temporary directory: %v", err)
+	}
+	testdataAlias := filepath.Join(testdataDir, "alias_test.go")
+	if err := os.Symlink("../live_test.go", testdataAlias); err != nil {
+		t.Fatalf("create testdata symlink after creating a root symlink: %v", err)
+	}
+	runGit(t, repo, "add", "--", testdataAlias, adjacentAlias)
+
+	diffFiles, err := engine.CollectDiffFiles(repo, "")
+	if err != nil {
+		t.Fatalf("CollectDiffFiles: %v", err)
+	}
+	if len(diffFiles) != 1 || diffFiles[0] != liveFile {
+		t.Fatalf("changed files = %v, want only %s", diffFiles, liveFile)
+	}
+
+	res := runScope(t, true, false, repo)
+	assertAnalyzedBaseNames(t, res, "live_test.go")
+	assertExclusions(t, res)
+}
+
 func TestTestdataDirectoriesSkippedInBothModes(t *testing.T) {
 	repo := evalScopeDir(t, initGitRepo(t))
 	writeScopeFixture(t, filepath.Join(repo, "a_test.go"), goScopeTestBody)
