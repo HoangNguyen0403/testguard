@@ -89,3 +89,20 @@ func (s *CartSuite) TestPrepare() {
 	s.prepare()
 	s.T().Log("x")
 }
+
+func TestCartCarrier(t *testing.T) {
+	h := newHarness(t)
+	h.verifyAll()
+}
+
+func TestCartBuiltSubtest(t *testing.T) {
+	dir := tempDir(t)
+	t.Run("a", checkCase(dir))
+}
+
+func TestCartLocalRunner(t *testing.T) {
+	run := func(t *testing.T) {
+		leaf()
+	}
+	t.Run("a", run)
+}

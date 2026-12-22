@@ -2035,6 +2035,21 @@ func TestGoAdapterUnfollowedCalls(t *testing.T) {
 			want: []string{"sharedCase"},
 		},
 		{
+			name:   "a call that builds a subtest function receives the handle",
+			source: probeTest("\tdir := tempDir(t)\n\tt.Run(\"a\", checkCase(dir))"),
+			want:   []string{"tempDir", "checkCase"},
+		},
+		{
+			name:   "a local function literal is read instead of listed",
+			source: probeTest("\trun := func(t *testing.T) {\n\t\tleaf()\n\t}\n\tt.Run(\"a\", run)"),
+			want:   []string{"leaf"},
+		},
+		{
+			name:   "calls in a subtest name are read",
+			source: probeTest("\tt.Run(name(dir), func(t *testing.T) {})"),
+			want:   []string{"name"},
+		},
+		{
 			name:   "a handle method is left out but its arguments are read",
 			source: probeTest("\tt.Log(render())"),
 			want:   []string{"render"},
@@ -2082,8 +2097,143 @@ func TestGoAdapterUnfollowedCalls(t *testing.T) {
 		},
 		{
 			name:   "a func literal parameter of testing type is the handle",
-			source: probeTest("\tt.Run(\"sub\", func(t *testing.T) {\n\t\tleaf(t)\n\t})"),
+			source: probeTest("\topen(\"a\")\n\tt.Run(\"sub\", func(t *testing.T) {\n\t\tleaf(t)\n\t})"),
 			want:   []string{"leaf"},
+		},
+		{
+			name:   "a carrier's method receives the handle",
+			source: probeTest("\th := newHarness(t)\n\th.verifyAll()"),
+			want:   []string{"newHarness", "h.verifyAll"},
+		},
+		{
+			name:   "a carrier passed on as an argument survives",
+			source: probeTest("\tdir := tempDir(t)\n\trunCase(ctx(t), dir)"),
+			want:   []string{"tempDir", "runCase"},
+		},
+		{
+			name:   "a handle inside a struct literal hands it on",
+			source: probeTest("\tdir := tempDir(t)\n\trunSuite(options{T: t, Dir: dir})"),
+			want:   []string{"tempDir", "runSuite"},
+		},
+		{
+			name:   "a handle method's result is not a carrier",
+			source: probeTest("\tdir := t.TempDir()\n\topen(dir)"),
+			want:   []string{"open"},
+		},
+		{
+			name:   "a callback after the first call of a chain is read",
+			source: probeTest("\tload(\"a\").then(func() {\n\t\tcleanup()\n\t}).start()"),
+			want:   []string{"load", "cleanup"},
+		},
+		{
+			name:   "a type assertion is not part of a chain's name",
+			source: probeTest("\tload(\"a\").(Runner).check()"),
+			want:   []string{"load"},
+		},
+		{
+			name:   "a pointer conversion is left out but its argument is read",
+			source: probeTest("\t_ = (*Config)(load())"),
+			want:   []string{"load"},
+		},
+		{
+			name:   "a predeclared conversion is left out but its argument is read",
+			source: probeTest("\t_ = string(load())"),
+			want:   []string{"load"},
+		},
+		{
+			name:   "calls in a chain's receiver are read before the method name",
+			source: probeTest("\tclient{conn: dial()}.Do()"),
+			want:   []string{"dial", "Do"},
+		},
+		{
+			name:   "a call used only as an argument of a listed call is left out",
+			source: probeTest("\tfmt.Println(compute())"),
+			want:   []string{"fmt.Println"},
+		},
+		{
+			name:   "a conversion to a type declared in the file is left out",
+			source: "package probe\n\nimport \"testing\"\n\ntype ID string\n\nfunc TestProbe(t *testing.T) {\n\t_ = ID(load())\n}\n",
+			want:   []string{"load"},
+		},
+		{
+			name:   "a file-level function variable is an ordinary call",
+			source: "package probe\n\nimport \"testing\"\n\nvar skipAll = func(t *testing.T) {}\n\nfunc TestProbe(t *testing.T) {\n\tskipAll(t)\n\topen(\"a\")\n}\n",
+			want:   []string{"skipAll"},
+		},
+		{
+			name:   "every variable of a multi-value assignment is a carrier",
+			source: probeTest("\tsrv, api := setup(t)\n\topen(\"a\")\n\tapi.verify()\n\tsrv.stop()"),
+			want:   []string{"setup", "api.verify", "srv.stop"},
+		},
+		{
+			name:   "a local function that calls itself is still local",
+			source: probeTest("\tvar walk func(int)\n\twalk = func(n int) {\n\t\twalk(n - 1)\n\t\tleaf(n)\n\t}\n\twalk(3)"),
+			want:   []string{"leaf"},
+		},
+		{
+			name:   "calls on the left side of an assignment are read first",
+			source: probeTest("\tgot[idx()] = compute()"),
+			want:   []string{"idx", "compute"},
+		},
+		{
+			name:   "a generic instantiation names a subtest function",
+			source: probeTest("\topen(\"a\")\n\tt.Run(\"a\", checkCase[int])"),
+			want:   []string{"checkCase"},
+		},
+		{
+			name:   "a subtest builder whose literal is local is not listed",
+			source: probeTest("\tbuild := func(n int) func(*testing.T) {\n\t\treturn func(t *testing.T) {\n\t\t\tleaf(n)\n\t\t}\n\t}\n\tt.Run(\"a\", build(size()))"),
+			want:   []string{"leaf", "size"},
+		},
+		{
+			name:   "a type declared inside the test is a conversion",
+			source: "package probe\n\nimport \"testing\"\n\nfunc TestProbe(t *testing.T) {\n\ttype key string\n\t_ = key(load())\n}\n",
+			want:   []string{"load"},
+		},
+		{
+			name:   "a method value of the handle hands it on",
+			source: probeTest("\topen(\"a\")\n\tretry(t.Fatalf)"),
+			want:   []string{"retry"},
+		},
+		{
+			name:   "a variable set from a method value of the handle is a carrier",
+			source: probeTest("\terrorf := t.Errorf\n\topen(\"a\")\n\terrorf(\"x\")"),
+			want:   []string{"errorf"},
+		},
+		{
+			name:   "a type assertion does not hide a name",
+			source: probeTest("\tx := open(\"a\")\n\tx.(net.Conn).Close()"),
+			want:   []string{"open", "x.Close"},
+		},
+		{
+			name:   "a type assertion does not hide a carrier",
+			source: probeTest("\th := newHarness(t)\n\topen(\"a\")\n\th.(checker).verify()"),
+			want:   []string{"newHarness", "h.verify"},
+		},
+		{
+			name:   "calls in a chain's start count at any depth",
+			source: probeTest("\tclient{conn: dial()}.sub.Do()"),
+			want:   []string{"dial", "sub.Do"},
+		},
+		{
+			name:   "a call without a name does not empty the list",
+			source: probeTest("\topen(\"a\")\n\t(<-ready)(t)\n\tcloseAll(\"a\")"),
+			want:   []string{"open", "closeAll"},
+		},
+		{
+			name:   "range variables carry the handle the ranged expression hands on",
+			source: probeTest("\tfor _, srv := range servers(t) {\n\t\tsrv.check()\n\t}\n\topen(\"a\")"),
+			want:   []string{"servers", "srv.check"},
+		},
+		{
+			name:   "the key of a range clause is a carrier too",
+			source: probeTest("\tfor srv := range servers(t) {\n\t\tsrv.check()\n\t}\n\topen(\"a\")"),
+			want:   []string{"servers", "srv.check"},
+		},
+		{
+			name:   "a subtest builder receives the handle without a handle argument",
+			source: probeTest("\topen(\"a\")\n\tt.Run(\"a\", checkCase(1))"),
+			want:   []string{"checkCase"},
 		},
 		{
 			name:   "a shadowed handle is an ordinary receiver",
@@ -2141,31 +2291,98 @@ func TestProbe(t *testing.T) {
 	suite.Run(t, new(ProbeSuite))
 }
 
+func sharedCase(t *testing.T) {}
+
 func (s *ProbeSuite) TestPrepare() {
 	s.prepare()
 	s.T().Log("x")
 }
+
+func (s *ProbeSuite) TestNamedSubtest() {
+	s.T().Run("a", sharedCase)
+}
+
+func (s *ProbeSuite) TestHandleAlias() {
+	t := s.T()
+	t.Log("x")
+	open("a")
+	runCase(t, 1)
+}
+
+func (s *ProbeSuite) TestSuiteRun() {
+	open("a")
+	s.Run("a", s.checkCase)
+}
+
+func (s *ProbeSuite) TestHandleArgument() {
+	open("a")
+	runCase(s.T(), 1)
+}
+
+func (s *ProbeSuite) TestSuiteMethodCall() {
+	s.checkAll("a")
+	open("a")
+	helper(s.T())
+}
+
+func (s *ProbeSuite) TestSuiteFieldCall() {
+	s.db.Query("a")
+	helper(s.T())
+}
+
+func (s *ProbeSuite) TestSuiteReceiverArgument() {
+	inspect(s)
+	open("a")
+}
+
+func (s *ProbeSuite) TestSuiteMethodCarrier() {
+	api := s.newAPI()
+	open("a")
+	api.verify()
+}
+
+func (s *ProbeSuite) TestSuiteFieldPassedOn() {
+	db := s.db
+	db.Query("a")
+	open(s.db)
+	helper(s.T())
+}
 `)
+	want := map[string][]string{
+		"ProbeSuite.TestPrepare":               {"s.prepare"},
+		"ProbeSuite.TestNamedSubtest":          {"sharedCase"},
+		"ProbeSuite.TestHandleAlias":           {"runCase"},
+		"ProbeSuite.TestSuiteRun":              {"s.checkCase"},
+		"ProbeSuite.TestHandleArgument":        {"runCase"},
+		"ProbeSuite.TestSuiteMethodCall":       {"s.checkAll", "helper"},
+		"ProbeSuite.TestSuiteFieldCall":        {"helper"},
+		"ProbeSuite.TestSuiteReceiverArgument": {"inspect"},
+		"ProbeSuite.TestSuiteMethodCarrier":    {"s.newAPI", "api.verify"},
+		"ProbeSuite.TestSuiteFieldPassedOn":    {"helper"},
+	}
 	units, err := golang.NewAdapter().LocateTests(source, "probe_test.go")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	var suiteUnit *parser.TestUnit
+	located := make(map[string][]string, len(units))
 	for i := range units {
-		if units[i].Name == "ProbeSuite.TestPrepare" {
-			suiteUnit = &units[i]
+		located[units[i].Name] = units[i].Calls
+	}
+	for name, calls := range want {
+		got, found := located[name]
+		if !found {
+			t.Errorf("expected the suite method %s to be located, got %v", name, located)
+			continue
 		}
-	}
-	if suiteUnit == nil {
-		t.Fatalf("expected the suite method to be located, got %+v", units)
-	}
-	want := []string{"s.prepare"}
-	if len(suiteUnit.Calls) != len(want) {
-		t.Fatalf("expected calls %v, got %v", want, suiteUnit.Calls)
-	}
-	for i := range want {
-		if suiteUnit.Calls[i] != want[i] {
-			t.Fatalf("expected calls %v, got %v", want, suiteUnit.Calls)
+		if len(got) != len(calls) {
+			t.Errorf("%s: expected calls %v, got %v", name, calls, got)
+			continue
+		}
+		for i := range calls {
+			if got[i] != calls[i] {
+				t.Errorf("%s: expected calls %v, got %v", name, calls, got)
+				break
+			}
 		}
 	}
 }

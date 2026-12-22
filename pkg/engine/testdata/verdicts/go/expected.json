@@ -1,5 +1,5 @@
 {
-  "analyzed_tests": 18,
+  "analyzed_tests": 21,
   "cases": [
     {"path": "cases_test.go", "line": 10, "kind": "empty", "verdict": "empty_test"},
     {"path": "cases_test.go", "line": 13, "kind": "comment_only", "verdict": "empty_test"},
@@ -17,6 +17,9 @@
     {"path": "cases_test.go", "line": 74, "kind": "note", "verdict": "no_check_found", "calls": ["panic"]},
     {"path": "cases_test.go", "line": 80, "kind": "note", "verdict": "no_check_found", "calls": ["readName"]},
     {"path": "cases_test.go", "line": 88, "kind": "note", "verdict": "no_check_found", "calls": ["s.prepare"]},
+    {"path": "cases_test.go", "line": 93, "kind": "note", "verdict": "no_check_found", "calls": ["newHarness", "h.verifyAll"]},
+    {"path": "cases_test.go", "line": 98, "kind": "note", "verdict": "no_check_found", "calls": ["tempDir", "checkCase"]},
+    {"path": "cases_test.go", "line": 103, "kind": "note", "verdict": "no_check_found", "calls": ["leaf"]},
     {"path": "go_types_excerpt_test.go", "line": 7, "kind": "note", "verdict": "no_check_found", "calls": ["mustTypecheck"]},
     {"path": "ollama_excerpt_test.go", "line": 11, "kind": "note", "verdict": "no_check_found", "calls": ["withMLXThread"]}
   ]

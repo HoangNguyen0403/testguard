@@ -11,6 +11,7 @@ import (
 
 	"github.com/HoangNguyen0403/testguard/pkg/engine"
 	"github.com/HoangNguyen0403/testguard/pkg/models"
+	"github.com/HoangNguyen0403/testguard/pkg/parser"
 )
 
 func TestEngineAuditDartBlocFile(t *testing.T) {
@@ -1371,4 +1372,97 @@ func TestHollow(t *testing.T){_ = gomock.NewController(t);log:=logger{};log.EXPE
 			t.Errorf("expected 1 GUARD-UNIV-ZERO, got %v", res.Violations)
 		}
 	})
+}
+
+// TestFilterSuppressedHonoursDeclarationStart covers the ignore line above
+// annotations: a finding on the body line is covered by a directive anywhere
+// between the line above the declaration start and that body line, and nothing
+// else changes.
+func TestFilterSuppressedHonoursDeclarationStart(t *testing.T) {
+	const kotlinTest = "// testguard:ignore GUARD-UNIV-ZERO reason: empty on purpose\n" +
+		"@Test\n" +
+		"fun emptyTest() {\n" +
+		"}\n"
+	suppressed := models.ParseSuppressions(kotlinTest)
+	otherRule := models.ParseSuppressions("// testguard:ignore GUARD-UNIV-SKIP reason: other rule\n@Test\nfun emptyTest() {\n}\n")
+	allRules := models.ParseSuppressions("// testguard:ignore ALL reason: whole file is a fixture\n@Test\nfun emptyTest() {\n}\n")
+	inside := models.ParseSuppressions("// testguard:ignore GUARD-UNIV-ZERO reason: on the annotation\n@Test\nfun emptyTest() {\n}\n")
+	none := models.ParseSuppressions("fun emptyTest() {\n}\n")
+
+	cases := []struct {
+		name     string
+		records  []models.SuppressionRecord
+		units    []parser.TestUnit
+		line     int
+		wantKept int
+	}{
+		{
+			name:     "directive above the annotation covers the body line",
+			records:  suppressed,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 2}},
+			line:     3,
+			wantKept: 0,
+		},
+		{
+			name:     "without a declaration start the line above is all there is",
+			records:  suppressed,
+			units:    []parser.TestUnit{{StartLine: 3}},
+			line:     3,
+			wantKept: 1,
+		},
+		{
+			name:     "a declaration start equal to the body line adds nothing",
+			records:  suppressed,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 3}},
+			line:     3,
+			wantKept: 1,
+		},
+		{
+			name:     "a directive for another rule does not cover it",
+			records:  otherRule,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 2}},
+			line:     3,
+			wantKept: 1,
+		},
+		{
+			name:     "an ALL directive covers it",
+			records:  allRules,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 2}},
+			line:     3,
+			wantKept: 0,
+		},
+		{
+			name:     "a directive on the annotation line still covers it",
+			records:  inside,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 2}},
+			line:     3,
+			wantKept: 0,
+		},
+		{
+			name:     "a finding below the body line is not widened",
+			records:  suppressed,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 2}},
+			line:     4,
+			wantKept: 1,
+		},
+		{
+			name:     "no directive keeps the finding",
+			records:  none,
+			units:    []parser.TestUnit{{StartLine: 3, DeclLine: 2}},
+			line:     3,
+			wantKept: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			violations := []models.Violation{
+				{RuleID: "GUARD-UNIV-ZERO", FilePath: "EmptyTest.kt", LineNumber: tc.line},
+			}
+			kept := engine.FilterSuppressed(violations, tc.records, tc.units)
+			if len(kept) != tc.wantKept {
+				t.Errorf("expected %d kept findings, got %d (%+v)", tc.wantKept, len(kept), kept)
+			}
+		})
+	}
 }

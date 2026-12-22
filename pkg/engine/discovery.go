@@ -229,6 +229,21 @@ func canonicalAbsPath(path string) string {
 	return filepath.Clean(abs)
 }
 
+// recordDirectoryExclusion lists a directory that walking skips, unless the user
+// named it as a target: a directory that is scanned must not also be reported as
+// excluded, even though another target's walk still skips it.
+func recordDirectoryExclusion(result *DiscoveryResult, excludedMap map[string]bool, path, reason string, requested map[string]bool) {
+	if requested[canonicalAbsPath(path)] {
+		return
+	}
+	norm := normalizePath(path)
+	if excludedMap[norm] {
+		return
+	}
+	excludedMap[norm] = true
+	result.Excluded = append(result.Excluded, models.ExcludedPath{Path: norm, Reason: reason})
+}
+
 // DiscoveryResult contains files and metadata from scope resolution.
 type DiscoveryResult struct {
 	CandidateFiles  []string
@@ -255,6 +270,15 @@ func DiscoverScope(paths []string, adapters []parser.LanguageAdapter, failTraver
 
 	if len(paths) == 0 {
 		paths = []string{"."}
+	}
+
+	requested := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		trimmed := strings.TrimRight(p, string(filepath.Separator)+"/")
+		if trimmed == "" {
+			trimmed = p
+		}
+		requested[canonicalAbsPath(trimmed)] = true
 	}
 
 	for _, p := range paths {
@@ -347,19 +371,11 @@ func DiscoverScope(paths []string, adapters []parser.LanguageAdapter, failTraver
 				if path != trimmed {
 					name := d.Name()
 					if isDefaultExcludedDirectoryName(name) {
-						norm := normalizePath(path)
-						if !excludedMap[norm] {
-							excludedMap[norm] = true
-							result.Excluded = append(result.Excluded, models.ExcludedPath{Path: norm, Reason: "default_directory"})
-						}
+						recordDirectoryExclusion(result, excludedMap, path, "default_directory", requested)
 						return filepath.SkipDir
 					}
 					if isLinkedGitWorktree(path) {
-						norm := normalizePath(path)
-						if !excludedMap[norm] {
-							excludedMap[norm] = true
-							result.Excluded = append(result.Excluded, models.ExcludedPath{Path: norm, Reason: "linked_worktree"})
-						}
+						recordDirectoryExclusion(result, excludedMap, path, "linked_worktree", requested)
 						return filepath.SkipDir
 					}
 					if d.Type()&fs.ModeSymlink != 0 {

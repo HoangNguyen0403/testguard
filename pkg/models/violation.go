@@ -27,8 +27,10 @@ const (
 // that is not certain on its own.
 type Evidence struct {
 	Verdict Verdict `json:"verdict"`
-	// UnfollowedCalls names the calls that were not fully followed, in source
-	// order. It is an empty list, never null, when there is nothing to name.
+	// UnfollowedCalls names the calls to look at first, in source order. A call
+	// used only as an argument of a listed call is left out, and in Go calls
+	// that have nothing to do with the test handle are left out as long as
+	// another call has. It is empty, never null, when there is nothing to name.
 	UnfollowedCalls []string `json:"unfollowed_calls"`
 }
 

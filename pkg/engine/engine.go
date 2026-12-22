@@ -157,6 +157,34 @@ func New() *Engine {
 	}
 }
 
+// filterSuppressed drops findings covered by a suppression directive. A finding
+// on the start line of a declaration whose DeclLine differs is also covered by
+// a directive anywhere between the line above DeclLine and StartLine, which is
+// where people write it above the annotations.
+func filterSuppressed(violations []models.Violation, records []models.SuppressionRecord, units []parser.TestUnit) []models.Violation {
+	var declStarts map[int]int
+	for _, unit := range units {
+		if unit.DeclLine == 0 || unit.DeclLine == unit.StartLine {
+			continue
+		}
+		if declStarts == nil {
+			declStarts = make(map[int]int, len(units))
+		}
+		declStarts[unit.StartLine] = unit.DeclLine
+	}
+	kept := make([]models.Violation, 0, len(violations))
+	for _, violation := range violations {
+		from := violation.LineNumber - 1
+		if decl, ok := declStarts[violation.LineNumber]; ok {
+			from = decl - 1
+		}
+		if !models.IsSuppressedInRange(records, violation.RuleID, from, violation.LineNumber) {
+			kept = append(kept, violation)
+		}
+	}
+	return kept
+}
+
 // suppressBlocCloneDuplicates drops GUARD-UNIV-01 findings that duplicate a
 // GUARD-DART-BLOC-DUPLICATE finding on the same blocTest; one semantic
 // duplicate should produce one finding.
@@ -477,12 +505,9 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 			fileViolations = suppressBlocCloneDuplicates(fileViolations)
 		}
 
-		// Filter suppressed violations.
-		for _, v := range fileViolations {
-			if !models.IsSuppressed(suppressions, v.RuleID, v.LineNumber) {
-				v.FilePath = normalizePath(v.FilePath)
-				report.Findings = append(report.Findings, v)
-			}
+		for _, v := range filterSuppressed(fileViolations, suppressions, units) {
+			v.FilePath = normalizePath(v.FilePath)
+			report.Findings = append(report.Findings, v)
 		}
 	}
 

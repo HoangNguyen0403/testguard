@@ -141,6 +141,38 @@ func TestTestdataDirectoriesSkippedInBothModes(t *testing.T) {
 	}
 }
 
+func TestRequestedTestdataDirectoryIsNotListedAsExcluded(t *testing.T) {
+	repo := evalScopeDir(t, initGitRepo(t))
+	writeScopeFixture(t, filepath.Join(repo, "testdata", "b_test.go"), goScopeTestBody)
+	writeScopeFixture(t, filepath.Join(repo, "testdata", "sub", "c_test.go"), goScopeTestBody)
+
+	for _, mode := range scopeScanModes {
+		t.Run(mode.name, func(t *testing.T) {
+			res := runScope(t, mode.diff, false, repo, filepath.Join(repo, "testdata"))
+
+			assertAnalyzedBaseNames(t, res, "b_test.go", "c_test.go")
+			assertExclusions(t, res)
+		})
+	}
+}
+
+func TestTestdataStaysExcludedWhenOnlyAPathInsideIsRequested(t *testing.T) {
+	repo := evalScopeDir(t, initGitRepo(t))
+	writeScopeFixture(t, filepath.Join(repo, "testdata", "b_test.go"), goScopeTestBody)
+	writeScopeFixture(t, filepath.Join(repo, "testdata", "sub", "c_test.go"), goScopeTestBody)
+
+	wantExcluded := []string{scopeRelativePath(t, filepath.Join(repo, "testdata")) + "|default_directory"}
+
+	for _, mode := range scopeScanModes {
+		t.Run(mode.name, func(t *testing.T) {
+			res := runScope(t, mode.diff, false, repo, filepath.Join(repo, "testdata", "sub"))
+
+			assertAnalyzedBaseNames(t, res, "c_test.go")
+			assertExclusions(t, res, wantExcluded...)
+		})
+	}
+}
+
 func TestTestdataPrefixedDirectoryIsScannedInBothModes(t *testing.T) {
 	repo := evalScopeDir(t, initGitRepo(t))
 	writeScopeFixture(t, filepath.Join(repo, "testdata_helpers", "d_test.go"), goScopeTestBody)
