@@ -299,35 +299,53 @@ func objectSkips(tokens []Token, start, end int, matcher tokenMatcher) bool {
 		return false
 	}
 	close := matcher.closing(start)
-	if close == -1 || close > end {
+	if close < 0 || close > end {
 		return false
 	}
+	skip, todo := false, false
+	propertyStart := start + 1
 	for _, comma := range topLevelArgCommas(tokens, start, close) {
-		if objectPropertySkips(tokens, start+1, comma) {
-			return true
+		skip, todo = applySkipProperty(tokens, propertyStart, comma, skip, todo)
+		propertyStart = comma + 1
+	}
+	skip, todo = applySkipProperty(tokens, propertyStart, close, skip, todo)
+	return skip || todo
+}
+
+// applySkipProperty returns both option states after one property; a spread may change anything, so it clears both.
+func applySkipProperty(tokens []Token, start, end int, skip, todo bool) (bool, bool) {
+	if start >= end {
+		return skip, todo
+	}
+	if tokens[start].Value == "..." ||
+		(tokens[start].Value == "." && start+2 < end && tokens[start+1].Value == "." && tokens[start+2].Value == ".") {
+		return false, false
+	}
+	key := skipOptionKey(tokens[start])
+	if key == "" {
+		return skip, todo
+	}
+	value := start+3 == end && tokens[start+1].Value == ":" && marksSkippedValue(tokens[start+2])
+	if key == "skip" {
+		skip = value
+	} else {
+		todo = value
+	}
+	return skip, todo
+}
+
+// skipOptionKey returns the skip or todo property name, or an empty string.
+func skipOptionKey(tok Token) string {
+	if tok.Type == TokenIdent && (tok.Value == "skip" || tok.Value == "todo") {
+		return tok.Value
+	}
+	if tok.Type == TokenString && len(tok.Value) >= 2 {
+		key := tok.Value[1 : len(tok.Value)-1]
+		if key == "skip" || key == "todo" {
+			return key
 		}
-		start = comma
 	}
-	return objectPropertySkips(tokens, start+1, close)
-}
-
-func objectPropertySkips(tokens []Token, start, end int) bool {
-	if start >= end || !isSkipOptionKey(tokens[start]) ||
-		start+2 >= end || tokens[start+1].Value != ":" {
-		return false
-	}
-	return marksSkippedValue(tokens[start+2]) && start+3 == end
-}
-
-func isSkipOptionKey(tok Token) bool {
-	if tok.Type == TokenIdent {
-		return tok.Value == "skip" || tok.Value == "todo"
-	}
-	if tok.Type != TokenString || len(tok.Value) < 2 {
-		return false
-	}
-	key := tok.Value[1 : len(tok.Value)-1]
-	return key == "skip" || key == "todo"
+	return ""
 }
 
 // marksSkippedValue reports whether a value skips: true or a non-empty string.

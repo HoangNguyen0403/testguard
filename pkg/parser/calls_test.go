@@ -472,6 +472,7 @@ func TestListCallsRealForms(t *testing.T) {
 		{kotlin, "größe(x)", []string{"größe"}},
 		{swift, "größe(x)", []string{"größe"}},
 		{ts, "a.prüfe(b); 日本(1)", []string{"a.prüfe", "日本"}},
+		{ts, "render\u00a0(1)", []string{"render"}},
 		{dart, "a.prüfe(b); 日本(1)", []string{"a.prüfe", "日本"}},
 		{kotlin, "a.prüfe(b); 日本(1)", []string{"a.prüfe", "日本"}},
 		{swift, "a.prüfe(b); 日本(1)", []string{"a.prüfe", "日本"}},
@@ -496,6 +497,23 @@ func TestListCallsRealForms(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestListCallsDeeplyNestedFallbacks(t *testing.T) {
+	code := "load() ?? fallback()"
+	for i := 0; i < 4000; i++ {
+		code = "(" + code + " ?? fallback())"
+	}
+	got := parser.ListCalls(code, parser.CallSyntaxTypeScript)
+	want := []string{"load", "fallback"}
+	if len(got) != len(want) {
+		t.Fatalf("ListCalls(deep expression) = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("ListCalls(deep expression) = %v, want %v", got, want)
+		}
 	}
 }
 

@@ -60,13 +60,14 @@ type postfixChain struct {
 
 // callReader holds tokens and bracket pairs plus per-scan type-body, local-function, and seen-call state.
 type callReader struct {
-	syntax  CallSyntax
-	tokens  []readerToken
-	closing []int
-	types   map[int]bool
-	local   map[string]bool
-	seen    map[string]bool
-	listed  []string
+	syntax    CallSyntax
+	tokens    []readerToken
+	closing   []int
+	types     map[int]bool
+	local     map[string]bool
+	seen      map[string]bool
+	notSingle map[tokenRange]bool
+	listed    []string
 }
 
 var reservedWords = map[CallSyntax]map[string]bool{

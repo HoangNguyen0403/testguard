@@ -9,7 +9,7 @@ import "strings"
 
 // newCallReader tokenizes source, pairs brackets, and indexes type bodies and local functions.
 func newCallReader(code string, syntax CallSyntax) *callReader {
-	l := &callReader{syntax: syntax, tokens: lexCalls(code, syntax), types: map[int]bool{}, local: map[string]bool{}, seen: map[string]bool{}}
+	l := &callReader{syntax: syntax, tokens: lexCalls(code, syntax), types: map[int]bool{}, local: map[string]bool{}, seen: map[string]bool{}, notSingle: map[tokenRange]bool{}}
 	l.closing = make([]int, len(l.tokens))
 	for i := range l.closing {
 		l.closing[i] = -1
@@ -444,8 +444,21 @@ func (l *callReader) chain(i, hi int, noBlock bool) postfixChain {
 	return c
 }
 
-// single returns the chain when a bracketed range contains only one chain.
+// single returns the chain when a bracketed range holds only one chain, or nil. It remembers the ranges that hold none, because scan reads nested brackets again.
 func (l *callReader) single(lo, hi int) *postfixChain {
+	key := tokenRange{lo, hi}
+	if l.notSingle[key] {
+		return nil
+	}
+	chain := l.singleUncached(lo, hi)
+	if chain == nil {
+		l.notSingle[key] = true
+	}
+	return chain
+}
+
+// singleUncached reads a bracketed range and returns its sole postfix chain.
+func (l *callReader) singleUncached(lo, hi int) *postfixChain {
 	i := lo
 	for l.word(i, "await", "try", "new", "const") {
 		old := l.text(i)

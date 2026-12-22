@@ -1,6 +1,9 @@
 package parser
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // lexCalls tokenizes code and records whether spaces or a line break precede each token.
 func lexCalls(src string, syntax CallSyntax) []readerToken {
@@ -8,6 +11,13 @@ func lexCalls(src string, syntax CallSyntax) []readerToken {
 	line, space := false, false
 	for i := 0; i < len(src); {
 		c := src[i]
+		if width := UnicodeSpaceLen(src[i:]); width > 0 {
+			r, _ := utf8.DecodeRuneInString(src[i:])
+			line = line || r == '\u2028' || r == '\u2029'
+			space = true
+			i += width
+			continue
+		}
 		if isCallSpace(c) {
 			line = line || c == '\n' || c == '\r'
 			space = true
@@ -18,7 +28,7 @@ func lexCalls(src string, syntax CallSyntax) []readerToken {
 		switch {
 		case isCallNameStart(c):
 			i++
-			for i < len(src) && isCallNamePart(src[i]) {
+			for i < len(src) && isCallNamePart(src[i]) && UnicodeSpaceLen(src[i:]) == 0 {
 				i++
 			}
 			tokens = append(tokens, readerToken{kind: nameToken, text: src[start:i], line: line, space: space})

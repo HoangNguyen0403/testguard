@@ -1,5 +1,23 @@
 package parser
 
+import (
+	"unicode"
+	"unicode/utf8"
+)
+
+// UnicodeSpaceLen returns the length of the white space outside ASCII at the
+// start of s, or 0: a byte order mark, a no-break space, a line separator.
+func UnicodeSpaceLen(s string) int {
+	if s == "" || s[0] < utf8.RuneSelf {
+		return 0
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	if unicode.IsSpace(r) || r == '\uFEFF' {
+		return size
+	}
+	return 0
+}
+
 // IsBlank reports whether code holds nothing but whitespace and comments.
 func IsBlank(code string) bool {
 	for i := 0; i < len(code); {
@@ -8,7 +26,7 @@ func IsBlank(code string) bool {
 			i++
 		case hasPrefixAt(code, i, "//"):
 			i += 2
-			for i < len(code) && code[i] != '\n' {
+			for i < len(code) && code[i] != '\n' && code[i] != '\r' {
 				i++
 			}
 		case hasPrefixAt(code, i, "/*"):

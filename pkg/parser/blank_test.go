@@ -16,6 +16,7 @@ func TestIsBlank(t *testing.T) {
 		{"empty", "", true},
 		{"whitespace", " \t\r\n ", true},
 		{"line comment", "// nothing\n", true},
+		{"line comment stops at carriage return", "// a\r render()", false},
 		{"block comment", "/* nothing */", true},
 		{"nested block comment", "/* a /* b */ c */", true},
 		{"comment then space", "  /* a */ // b\n", true},

@@ -3,6 +3,8 @@ package typescript
 import (
 	"fmt"
 	"strings"
+
+	"github.com/HoangNguyen0403/testguard/pkg/parser"
 )
 
 // TokenType identifies a lexical token in JavaScript/TypeScript source code.
@@ -104,6 +106,12 @@ func isIdentStart(c byte) bool {
 	return c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
 }
 
+// isLineCommentBreak reports whether pos starts a JavaScript single-line comment terminator.
+func isLineCommentBreak(src string, pos int) bool {
+	return src[pos] == '\n' || src[pos] == '\r' ||
+		strings.HasPrefix(src[pos:], "\u2028") || strings.HasPrefix(src[pos:], "\u2029")
+}
+
 func isIdentPart(c byte) bool {
 	return isIdentStart(c) || (c >= '0' && c <= '9')
 }
@@ -151,13 +159,17 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 			l.pos++
 			continue
 		}
+		if width := parser.UnicodeSpaceLen(l.src[l.pos:]); width > 0 {
+			l.pos += width
+			continue
+		}
 
 		// Single-line comment: // ...
 		if c == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '/' {
 			start := l.pos
 			startLine := l.line
 			l.pos += 2
-			for l.pos < l.n && l.src[l.pos] != '\n' {
+			for l.pos < l.n && !isLineCommentBreak(l.src, l.pos) {
 				l.pos++
 			}
 			if includeComments {
@@ -286,7 +298,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 		if isIdentStart(c) {
 			start := l.pos
 			startLine := l.line
-			for l.pos < l.n && isIdentPart(l.src[l.pos]) {
+			for l.pos < l.n && isIdentPart(l.src[l.pos]) && parser.UnicodeSpaceLen(l.src[l.pos:]) == 0 {
 				l.pos++
 			}
 			val := l.src[start:l.pos]

@@ -315,6 +315,51 @@ func TestLocateTests_SkipOptionUnknownValuesDoNotSkip(t *testing.T) {
 		})
 	}
 }
+func TestLocateTests_UnicodeSource(t *testing.T) {
+	src := "\uFEFFit('a', () => { render() })"
+	units := locateTestSource(t, "case.test.ts", src)
+	if len(units) != 1 {
+		t.Fatalf("got %d units, want one", len(units))
+	}
+	if len(units[0].Calls) != 1 || units[0].Calls[0] != "render" {
+		t.Fatalf("Calls = %v, want [render]", units[0].Calls)
+	}
+
+	unit := findUnit(t, locateTestSource(t, "case.test.ts", "it('a', () => { // comment\u2028 record()\n })"), "a")
+	if unit.EmptyBody {
+		t.Fatal("EmptyBody = true after a Unicode line separator")
+	}
+	if len(unit.Calls) != 1 || unit.Calls[0] != "record" {
+		t.Fatalf("Calls = %v, want [record]", unit.Calls)
+	}
+}
+func TestLocateTests_SkipOptionOverrides(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{"test nested spread override", `it('a', { skip: true, ...{ skip: false } }, () => { render() })`, false},
+		{"test unknown spread override", `it('a', { skip: true, ...opts }, () => { render() })`, false},
+		{"test later duplicate override", `it('a', { skip: true, skip: false }, () => { render() })`, false},
+		{"test spread before skip", `it('a', { ...opts, skip: true }, () => { render() })`, true},
+		{"test separate todo", `it('a', { skip: false, todo: true }, () => { render() })`, true},
+		{"describe nested spread override", `describe('g', { skip: true, ...{ skip: false } }, () => { it('a', () => { render() }) })`, false},
+		{"describe unknown spread override", `describe('g', { skip: true, ...opts }, () => { it('a', () => { render() }) })`, false},
+		{"describe later duplicate override", `describe('g', { skip: true, skip: false }, () => { it('a', () => { render() }) })`, false},
+		{"describe spread before skip", `describe('g', { ...opts, skip: true }, () => { it('a', () => { render() }) })`, true},
+		{"describe separate todo", `describe('g', { skip: false, todo: true }, () => { it('a', () => { render() }) })`, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unit := findUnit(t, locateTestSource(t, "case.test.ts", tt.src), "a")
+			if unit.NeverRuns != tt.want {
+				t.Fatalf("NeverRuns = %v, want %v", unit.NeverRuns, tt.want)
+			}
+		})
+	}
+}
 func TestLocateTests_NeverRunsKeepsScope(t *testing.T) {
 	units := locateTestSource(t, "case.test.ts",
 		`describe.skip('outer', () => { describe('inner', () => { it('empty', () => {}); }); });`)
@@ -356,6 +401,11 @@ func TestLocateTests_Calls(t *testing.T) {
 			name: "unicode call name",
 			src:  `it('t', () => { größe(x) })`,
 			unit: "t", want: []string{"größe"},
+		},
+		{
+			name: "non-breaking space before call",
+			src:  "it('a', () => { render\u00a0(1) })",
+			unit: "a", want: []string{"render"},
 		},
 		{
 			name: "callback by name",

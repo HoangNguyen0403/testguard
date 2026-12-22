@@ -9,6 +9,16 @@ import (
 	ts "github.com/HoangNguyen0403/testguard/pkg/parser/typescript"
 )
 
+func TestLexerUnicodeSeparatorsKeepLineNumbers(t *testing.T) {
+	src := "\uFEFFit('a')\u2028render\u00a0(1)\u2029record()"
+	tokens := ts.NewLexer(src).Tokenize()
+	for _, tok := range tokens {
+		if tok.Line != 1 {
+			t.Fatalf("token %q has line %d, want 1", tok.Value, tok.Line)
+		}
+	}
+}
+
 func TestAdapterContract(t *testing.T) {
 	adapter := ts.NewAdapter()
 	if adapter.ID() != "typescript" {
