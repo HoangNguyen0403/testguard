@@ -44,12 +44,13 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	}
 	lines := strings.Split(src, "\n")
 	lineOffsets := computeLineOffsets(lines)
+	masked, classes, skippedBlocks := analyzeKotlinSource(src)
 
 	// Step 1: Discover helpers in the file that contain assertions
 	helperMap := findAssertingHelpers(src)
 
 	// Step 2: Parse test units
-	units := parseKotlinUnits(src, lineOffsets, filePath, helperMap)
+	units := parseKotlinUnits(src, masked, lineOffsets, filePath, helperMap, classes, skippedBlocks)
 
 	return units, nil
 }
@@ -507,7 +508,7 @@ type scopeEntry struct {
 	braceOpen int
 }
 
-func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap map[string]bool) []parser.TestUnit {
+func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, helperMap map[string]bool, classes, skippedBlocks []sourceRange) []parser.TestUnit {
 	var units []parser.TestUnit
 	n := len(src)
 
@@ -599,6 +600,11 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 							endLine := lineFromOffset(lineOffsets, closingBrace)
 
 							assertions := extractAssertions(body, helperMap, false)
+							emptyBody := parser.IsBlank(body)
+							var calls []string
+							if len(assertions) == 0 {
+								calls = kotlinCalls(masked[k+1 : closingBrace])
+							}
 
 							scopeStr := buildScope(scopeStack)
 							units = append(units, parser.TestUnit{
@@ -610,6 +616,9 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 								RawBody:    body,
 								Assertions: assertions,
 								Scope:      scopeStr,
+								EmptyBody:  emptyBody,
+								NeverRuns:  strings.HasPrefix(title, "!") || inSkippedRange(i, skippedBlocks) || classNeverRuns(i, classes),
+								Calls:      calls,
 							})
 
 							i = closingBrace + 1
@@ -683,6 +692,11 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 									startLine := lineFromOffset(lineOffsets, funOffset)
 									endLine := lineFromOffset(lineOffsets, closeBrace)
 									assertions := extractAssertions(body, helperMap, hasExpected)
+									declLine := declarationLine(lineOffsets, masked, funOffset, startLine)
+									var calls []string
+									if len(assertions) == 0 {
+										calls = kotlinCalls(masked[p+1 : closeBrace])
+									}
 									scopeStr := buildScope(scopeStack)
 
 									meta := make(map[string]string)
@@ -702,6 +716,10 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 										Assertions: assertions,
 										Scope:      scopeStr,
 										Meta:       meta,
+										EmptyBody:  parser.IsBlank(body),
+										NeverRuns:  classNeverRuns(funOffset, classes),
+										Calls:      calls,
+										DeclLine:   declLine,
 									})
 								}
 								i = closeBrace + 1
@@ -714,6 +732,11 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 								startLine := lineFromOffset(lineOffsets, funOffset)
 								endLine := lineFromOffset(lineOffsets, bodyEnd)
 								assertions := extractAssertions(body, helperMap, hasExpected)
+								declLine := declarationLine(lineOffsets, masked, funOffset, startLine)
+								var calls []string
+								if len(assertions) == 0 {
+									calls = kotlinCalls(masked[bodyStart:bodyEnd])
+								}
 								scopeStr := buildScope(scopeStack)
 
 								meta := make(map[string]string)
@@ -733,6 +756,10 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 									Assertions: assertions,
 									Scope:      scopeStr,
 									Meta:       meta,
+									EmptyBody:  false,
+									NeverRuns:  classNeverRuns(funOffset, classes),
+									Calls:      calls,
+									DeclLine:   declLine,
 								})
 							}
 							i = bodyEnd
