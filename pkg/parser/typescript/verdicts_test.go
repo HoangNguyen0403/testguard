@@ -363,11 +363,6 @@ func TestLocateTests_Calls(t *testing.T) {
 			unit: "a", want: []string{"shared"},
 		},
 		{
-			name: "callback by name",
-			src:  `it('a', shared);`,
-			unit: "a", want: []string{"shared"},
-		},
-		{
 			name: "unicode callback name",
 			src:  `it('t', größe)`,
 			unit: "t", want: []string{"größe"},
@@ -376,11 +371,6 @@ func TestLocateTests_Calls(t *testing.T) {
 			name: "callback by qualified name",
 			src:  `it('a', suite.shared);`,
 			unit: "a", want: []string{"suite.shared"},
-		},
-		{
-			name: "options before callback",
-			src:  `it('a', { timeout: 10 }, () => { render() });`,
-			unit: "a", want: []string{"render"},
 		},
 		{
 			name: "options before callback",
