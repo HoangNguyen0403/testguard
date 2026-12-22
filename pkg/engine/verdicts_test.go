@@ -100,24 +100,30 @@ func TestPinnedVerdicts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected pinned verdict fixtures under %s: %v", root, err)
 	}
-	pinned := 0
+	directories := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		language := entry.Name()
-		adapterFor, known := pinnedAdapters[language]
-		if !known {
-			t.Errorf("pinned verdict directory %q has no adapter in this test", language)
+		directories[language] = true
+		if _, known := pinnedKindRequirements[language]; !known {
+			t.Errorf("pinned verdict directory %q has no required kinds in this test", language)
+		}
+	}
+	for language := range pinnedKindRequirements {
+		if !directories[language] {
+			t.Errorf("missing pinned verdict directory %q under %s", language, root)
 			continue
 		}
-		pinned++
+		adapterFor, known := pinnedAdapters[language]
+		if !known {
+			t.Errorf("required language %q has no adapter in this test", language)
+			continue
+		}
 		t.Run(language, func(t *testing.T) {
 			checkPinnedLanguage(t, filepath.Join(root, language), language, adapterFor())
 		})
-	}
-	if pinned == 0 {
-		t.Fatalf("expected at least one pinned verdict directory under %s", root)
 	}
 }
 
