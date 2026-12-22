@@ -62,6 +62,7 @@ var pinnedKindVerdicts = map[string][]string{
 	"braced_return_type":     {"no_check_found"},
 	"uncertain_type":         {"no_check_found"},
 	"callback_by_name":       {"no_check_found", "none"},
+	"suite_runner":           {"none"},
 	"checked":                {"none"},
 	"skipped":                {"none"},
 	"not_a_test":             {"none"},
@@ -75,7 +76,7 @@ var pinnedLanguageVerdicts = map[string]map[string][]string{
 
 // pinnedKindRequirements is the kind table a language must cover.
 var pinnedKindRequirements = map[string][]string{
-	"go":         {"empty", "comment_only", "string_only", "checked", "note", "skipped"},
+	"go":         {"empty", "comment_only", "string_only", "checked", "note", "skipped", "suite_runner"},
 	"typescript": {"empty", "comment_only", "string_only", "checked", "note", "skipped", "expression_body", "callback_by_name", "options_object", "destructured_parameter", "braced_return_type"},
 	"dart":       {"empty", "comment_only", "string_only", "checked", "note", "skipped", "expression_body", "callback_by_name"},
 	"kotlin":     {"empty", "comment_only", "string_only", "checked", "note", "skipped", "expression_body"},
@@ -201,6 +202,14 @@ func checkPinnedKind(t *testing.T, want pinnedCase, language string, unit parser
 		}
 		if !unit.NeverRuns {
 			t.Errorf("case %s (kind skipped) must report a test that never runs", key)
+		}
+	case "suite_runner":
+		if !found {
+			t.Errorf("case %s (kind suite_runner) must have a unit", key)
+			return
+		}
+		if unit.Kind != "suite_runner" {
+			t.Errorf("case %s (kind suite_runner) got unit kind %q", key, unit.Kind)
 		}
 	case "checked":
 		if !found {

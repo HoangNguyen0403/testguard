@@ -8,6 +8,61 @@ import (
 	"github.com/HoangNguyen0403/testguard/pkg/parser/golang"
 )
 
+func TestGoSuiteMethodEmptyBodyRequiresSameFileRunner(t *testing.T) {
+	cases := []struct {
+		name       string
+		importName string
+		otherType  string
+		runner     string
+		wantEmpty  bool
+	}{
+		{name: "new", importName: "suite", runner: "suite.Run(t, new(Dormant))", wantEmpty: true},
+		{name: "address literal", importName: "suite", runner: "suite.Run(t, &Dormant{})", wantEmpty: true},
+		{name: "local variable", importName: "suite", runner: "s := new(Dormant); suite.Run(t, s)", wantEmpty: true},
+		{name: "constructor call", importName: "suite", runner: "suite.Run(t, newDormant())", wantEmpty: false},
+		{name: "no runner", importName: "suite", wantEmpty: false},
+		{name: "runner for another type", importName: "suite", otherType: "type Live struct { suite.Suite }; func TestLive(t *testing.T) { suite.Run(t, new(Live)) }", wantEmpty: false},
+		{name: "renamed suite import", importName: "testifysuite", runner: "testifysuite.Run(t, new(Dormant))", wantEmpty: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `package sample_test
+import (
+	"testing"
+	` + tc.importName + ` "github.com/stretchr/testify/suite"
+)
+type Dormant struct { ` + tc.importName + `.Suite }
+func (*Dormant) TestA() {}
+` + tc.otherType + `
+func TestRunner(t *testing.T) {
+	` + tc.runner + `
+}
+`
+			units, err := golang.NewAdapter().LocateTests([]byte(source), "suite_test.go")
+			if err != nil {
+				t.Fatalf("LocateTests: %v", err)
+			}
+			var method *parser.TestUnit
+			for i := range units {
+				if units[i].Name == "Dormant.TestA" {
+					method = &units[i]
+					break
+				}
+			}
+			if method == nil {
+				t.Fatalf("suite method was not discovered: %+v", units)
+			}
+			if method.EmptyBody != tc.wantEmpty {
+				t.Errorf("EmptyBody = %v, want %v", method.EmptyBody, tc.wantEmpty)
+			}
+			if len(method.Calls) != 0 {
+				t.Errorf("Calls = %v, want no calls", method.Calls)
+			}
+		})
+	}
+}
+
 func TestGoAdapterMetadata(t *testing.T) {
 	adapter := golang.NewAdapter()
 	if adapter.ID() != "golang" {

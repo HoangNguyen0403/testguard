@@ -1207,6 +1207,93 @@ func isChainedExpectCall(call *ast.CallExpr, sameFileExpectTypes map[string]bool
 	return true
 }
 
+// suiteTypeFromRunnerExpr returns the suite type proven by new(T), &T{}, or a
+// local identifier directly assigned one of those forms. Other constructors
+// and expressions are uncertain because their returned type is not available
+// syntactically.
+func suiteTypeFromRunnerExpr(expr ast.Expr, localTypes map[*ast.Object]string) string {
+	expr = unwrapParen(expr)
+	switch value := expr.(type) {
+	case *ast.Ident:
+		return localTypes[value.Obj]
+	case *ast.CallExpr:
+		ident, ok := value.Fun.(*ast.Ident)
+		if !ok || ident.Name != "new" || len(value.Args) != 1 {
+			return ""
+		}
+		typeName, ok := unwrapParen(value.Args[0]).(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		return typeName.Name
+	case *ast.UnaryExpr:
+		if value.Op != token.AND {
+			return ""
+		}
+		literal, ok := unwrapParen(value.X).(*ast.CompositeLit)
+		if !ok {
+			return ""
+		}
+		typeName, ok := unwrapParen(literal.Type).(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		return typeName.Name
+	default:
+		return ""
+	}
+}
+
+// sameFileSuiteRunnerTypes returns suite types passed to testify's Run in this
+// file. It follows only new(T), &T{}, and locals directly assigned either form;
+// runners in another file or indirect constructors cannot be seen, so their
+// methods remain uncertain.
+func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[string]bool {
+	runners := make(map[string]bool)
+	for _, decl := range fileAST.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Body == nil {
+			continue
+		}
+
+		localTypes := make(map[*ast.Object]string)
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			switch value := node.(type) {
+			case *ast.AssignStmt:
+				if len(value.Lhs) != 1 || len(value.Rhs) != 1 {
+					return true
+				}
+				ident, ok := value.Lhs[0].(*ast.Ident)
+				if !ok || ident.Obj == nil {
+					return true
+				}
+				localTypes[ident.Obj] = suiteTypeFromRunnerExpr(value.Rhs[0], localTypes)
+			case *ast.ValueSpec:
+				for i, name := range value.Names {
+					if name.Obj == nil || i >= len(value.Values) {
+						continue
+					}
+					localTypes[name.Obj] = suiteTypeFromRunnerExpr(value.Values[i], localTypes)
+				}
+			case *ast.CallExpr:
+				selector, ok := value.Fun.(*ast.SelectorExpr)
+				if !ok || selector.Sel.Name != "Run" || len(value.Args) < 2 {
+					return true
+				}
+				pkg, ok := selector.X.(*ast.Ident)
+				if !ok || imports.localNames[pkg.Name] != "github.com/stretchr/testify/suite" {
+					return true
+				}
+				if typeName := suiteTypeFromRunnerExpr(value.Args[1], localTypes); typeName != "" {
+					runners[typeName] = true
+				}
+			}
+			return true
+		})
+	}
+	return runners
+}
+
 func isPureDelegatingRunner(body *ast.BlockStmt, testParam *ast.Object) bool {
 	if body == nil || len(body.List) == 0 || testParam == nil {
 		return false
@@ -1535,6 +1622,7 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	}
 
 	provableSuiteReceivers := findEmbeddedSuiteStructs(fileAST, imports)
+	suiteRunnerTypes := sameFileSuiteRunnerTypes(fileAST, imports)
 	assertingHelpers := collectAssertingHelpers(fileAST, imports, declaredTopLevelFuncs)
 
 	sameFileExpectTypes := make(map[string]bool)
@@ -1676,7 +1764,9 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			suiteGomockFields[recvTypeName],
 			sameFileExpectTypes,
 		)
-		units = append(units, buildTestUnit(fn, fset, source, srcLen, filePath, "unit", unitName, assertions, unfollowedCalls(fn, nil, recvParam, imports, assertions), imports.localNames))
+		unit := buildTestUnit(fn, fset, source, srcLen, filePath, "unit", unitName, assertions, unfollowedCalls(fn, nil, recvParam, imports, assertions), imports.localNames)
+		unit.EmptyBody = unit.EmptyBody && suiteRunnerTypes[recvTypeName]
+		units = append(units, unit)
 	}
 
 	return units, nil

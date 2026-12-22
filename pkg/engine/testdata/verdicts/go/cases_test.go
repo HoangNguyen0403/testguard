@@ -106,3 +106,19 @@ func TestCartLocalRunner(t *testing.T) {
 	}
 	t.Run("a", run)
 }
+
+type Dormant struct {
+	suite.Suite
+}
+
+func (*Dormant) TestA() {}
+
+type Live struct {
+	suite.Suite
+}
+
+func (*Live) TestB() {}
+
+func TestLive(t *testing.T) {
+	suite.Run(t, new(Live))
+}
