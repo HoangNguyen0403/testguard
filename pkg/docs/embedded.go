@@ -65,7 +65,7 @@ var catalog = map[string]RuleDoc{
 		AlsoReports:  []models.Severity{models.SeverityAdvisory},
 		Languages:    universalLanguages,
 		Description:  "Blocker: the test body has no statements. Advisory: no check was recognised in the test, or in the helpers of the same file that TestGuard can follow, one level deep. The note names the calls to look at first. Tests that the file marks as skipped are left out; in Go, t.Skip is an ordinary statement and does not count as a mark.",
-		WhyItMatters: "An empty test passes whatever the code does. A note is weaker: the check may sit in a call that TestGuard did not follow, or the test may only show that nothing fails on the way.",
+		WhyItMatters: "An empty body checks nothing; at most, the setup around the test can fail. A note is weaker: the check may sit in a call that TestGuard did not follow, or the test may only show that nothing fails on the way.",
 		Remediation:  "Fill in the empty test or delete it. For a note, look at the named calls: if they check the result, nothing to do; otherwise add a check.",
 		GoodExample:  "test('adds', () { expect(add(1, 2), 3); });",
 		BadExample:   "test('adds', () {}); // empty: Blocker\ntest('adds', () { add(1, 2); }); // no check found: Advisory",

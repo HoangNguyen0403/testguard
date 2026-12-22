@@ -53,7 +53,7 @@ func TestZeroRuleDocumentsBothVerdicts(t *testing.T) {
 	if doc.Description != wantDescription {
 		t.Errorf("unexpected description %q", doc.Description)
 	}
-	wantWhy := "An empty test passes whatever the code does. A note is weaker: the check may sit in a call that TestGuard did not follow, or the test may only show that nothing fails on the way."
+	wantWhy := "An empty body checks nothing; at most, the setup around the test can fail. A note is weaker: the check may sit in a call that TestGuard did not follow, or the test may only show that nothing fails on the way."
 	if doc.WhyItMatters != wantWhy {
 		t.Errorf("unexpected why-it-matters %q", doc.WhyItMatters)
 	}
