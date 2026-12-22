@@ -3,8 +3,11 @@ package swift_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
+	"github.com/HoangNguyen0403/testguard/pkg/engine"
+	"github.com/HoangNguyen0403/testguard/pkg/parser"
 	"github.com/HoangNguyen0403/testguard/pkg/parser/swift"
 )
 
@@ -39,6 +42,88 @@ func TestSwiftAdapter_LocateTests_StylesTests(t *testing.T) {
 				t.Errorf("expected %s to have assertions, got 0", u.Name)
 			}
 		}
+	}
+}
+
+func TestSwiftAdapter_DisabledArgumentsAndExtensions(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		want   parser.TestUnit
+		found  bool
+	}{
+		{name: "qualified disabled is not an argument", source: `@Test(arguments: Modes.disabled) func a(m: Mode) {}`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true}},
+		{name: "disabled after another argument", source: `@Test("x", .tags(.a), arguments: Modes.disabled) func a(m: Mode) {}`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true}},
+		{name: "disabled closure condition", source: `@Test(.disabled("later") { await isBroken() }) func a() {}`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true}},
+		{name: "escaped disabled reason", source: `@Test(.disabled("a \"quoted\" reason")) func a() {}`, found: false},
+		{name: "raw disabled reason", source: `@Test(.disabled(#"raw"#)) func a() {}`, found: false},
+		{name: "escaped suite reason", source: `@Suite("name", .disabled("a \"b\"")) struct S { @Test func a() {} }`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true, NeverRuns: true}},
+		{name: "nested declared non-test extension", source: `class LoginTests: XCTestCase { struct Helpers {} }
+extension LoginTests.Helpers { func testA() {} }`, found: false},
+		{name: "where clause is not a parent", source: `class Box<T> where T: Equatable { func testA() {} }`, found: false},
+		{name: "static XCTest method is not a test", source: `class LoginTests: XCTestCase { static func testA() {} }`, found: false},
+		{name: "static modifier after an attribute is not a test", source: "class LoginTests: XCTestCase { @MainActor\n static func testA() {} }", found: false},
+		{name: "class XCTest method is not a test", source: `class LoginTests: XCTestCase { class func testA() {} }`, found: false},
+		{name: "returning XCTest method is not a test", source: `class LoginTests: XCTestCase { func testUser() -> User { User(name: "a") } }`, found: false},
+		{name: "async throws Void XCTest method is a test", source: `class LoginTests: XCTestCase { func testA() async throws -> Void {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "unit return XCTest method is a test", source: `class LoginTests: XCTestCase { func testA() -> () {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "private XCTest method is uncertain", source: `class LoginTests: XCTestCase { private func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "Objective-C private XCTest method is uncertain", source: `class LoginTests: XCTestCase { @objc private func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "private static Swift Testing method stays certain", source: `class LoginTests: XCTestCase { @Test private static func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "unknown nested extension stays uncertain", source: `class LoginTests: XCTestCase { }
+extension LoginTests.Unknown { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
+		{name: "calls ignore comments", source: "@Test func a() {\n // check() later\n render() /* open() */\n}", found: true, want: parser.TestUnit{Name: "a", Calls: []string{"render"}}},
+		{name: "attribute declaration line", source: "@Test\nfunc a() {}", found: true, want: parser.TestUnit{Name: "a", DeclLine: 1, EmptyBody: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			units, err := swift.NewAdapter().LocateTests([]byte(tt.source), "CaseTests.swift")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(units) == 1) != tt.found || len(units) > 1 {
+				t.Fatalf("found %d units, want found=%v: %+v", len(units), tt.found, units)
+			}
+			if !tt.found {
+				return
+			}
+			got := units[0]
+			if got.Name != tt.want.Name || got.EmptyBody != tt.want.EmptyBody || got.NeverRuns != tt.want.NeverRuns || got.DeclLine != tt.want.DeclLine || !slices.Equal(got.Calls, tt.want.Calls) {
+				t.Errorf("unit=%+v, want name=%q empty=%v neverRuns=%v declLine=%d calls=%v", got, tt.want.Name, tt.want.EmptyBody, tt.want.NeverRuns, tt.want.DeclLine, tt.want.Calls)
+			}
+		})
+	}
+}
+
+func TestSwiftAdapter_IgnoreLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "IgnoreTests.swift")
+	for _, tc := range []struct {
+		name      string
+		source    string
+		wantCount int
+	}{
+		{name: "without directive", source: "@Test\nfunc ignored() {}\n", wantCount: 1},
+		{name: "directive above standalone attribute", source: "// testguard:ignore GUARD-UNIV-ZERO reason: intentionally ignored\n@Test\nfunc ignored() {}\n", wantCount: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := engine.New().Run(engine.Options{TargetPaths: []string{path}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			findings := 0
+			for _, finding := range result.Report.Findings {
+				if finding.RuleID == "GUARD-UNIV-ZERO" {
+					findings++
+				}
+			}
+			if findings != tc.wantCount {
+				t.Fatalf("found %d GUARD-UNIV-ZERO findings, want %d", findings, tc.wantCount)
+			}
+		})
 	}
 }
 
