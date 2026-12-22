@@ -1,0 +1,32 @@
+it('empty', () => {});
+it('async empty', async function () {});
+it('comment only', () => {
+  // later
+});
+it('string only', () => { 'only a string'; });
+it('checked', () => { expect(render()).toBe('ready'); });
+describe.skip('skip group', () => { it('describe.skip', () => {}); });
+describe.fixme('fixme group', () => { it('describe.fixme', () => {}); });
+describe.todo('todo group', () => { it('describe.todo', () => {}); });
+xdescribe('xdescribe group', () => { it('xdescribe', () => {}); });
+xcontext('xcontext group', () => { it('xcontext', () => {}); });
+it('own skip true', { skip: true }, () => {});
+it('own skip string', { skip: 'later' }, () => {});
+it('own todo', { todo: true }, () => {});
+describe('option true group', { skip: true }, () => { it('group option', () => {}); });
+it.skip('not discovered', () => {});
+it('template skip', { skip: `later` }, () => {});
+it('quoted skip', { 'skip': true }, () => {});
+it('nested option', { meta: { skip: true } }, () => { render(); });
+it('skip false', { skip: false }, () => { render(); });
+it('expression body', () => render());
+it('callback by name', shared);
+it('options object', { timeout: 10 }, () => { render(); });
+test('destructured parameter', ({ page }) => { open(page); });
+it('braced return type', (): { a: string } => { return build(); });
+it('empty timeout', { timeout: 10 }, () => {});
+test('empty destructured', ({ page }) => {});
+it('empty braced return type', (): { a: string } => {});
+it('bare expect', () => { expect(compute(1)); });
+describe('option string group', { skip: 'later' }, () => { it('group skip string', () => {}); });
+describe('option todo group', { todo: true }, () => { it('group todo', () => {}); });

@@ -183,7 +183,14 @@ func checkPinnedKind(t *testing.T, want pinnedCase, language string, unit parser
 			}
 			return
 		}
-		if !checkUnreportedOrNote(t, key, want.Kind, unit, found, discovered) {
+		if !discovered {
+			if found {
+				t.Errorf("case %s (kind skipped) says no unit, got %+v", key, unit)
+			}
+			return
+		}
+		if !found {
+			t.Errorf("case %s (kind skipped) must have a unit", key)
 			return
 		}
 		if !unit.NeverRuns {

@@ -1,0 +1,87 @@
+package parser
+
+// IsBlank reports whether code holds nothing but whitespace and comments.
+func IsBlank(code string) bool {
+	for i := 0; i < len(code); {
+		switch {
+		case isSpaceByte(code[i]):
+			i++
+		case hasPrefixAt(code, i, "//"):
+			i += 2
+			for i < len(code) && code[i] != '\n' {
+				i++
+			}
+		case hasPrefixAt(code, i, "/*"):
+			end, ok := skipNestedBlockComment(code, i)
+			if !ok {
+				return false
+			}
+			i = end
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Mask blanks every comment and literal in src and keeps offsets and line
+// breaks. skip returns the end of the comment or literal that starts at i, or i
+// when none starts there.
+func Mask(src string, skip func(i int) int) string {
+	masked := []byte(src)
+	for i := 0; i < len(src); {
+		end := skip(i)
+		if end <= i {
+			i++
+			continue
+		}
+		if end > len(src) {
+			end = len(src)
+		}
+		comment := src[i] == '/'
+		for j := i; j < end; j++ {
+			switch src[j] {
+			case '\n', '\r':
+				masked[j] = src[j]
+			default:
+				masked[j] = ' '
+			}
+		}
+		if !comment && end-i > 0 {
+			masked[i] = '"'
+			masked[end-1] = '"'
+		}
+		i = end
+	}
+	return string(masked)
+}
+
+// skipNestedBlockComment returns the offset just past the block comment that
+// starts at i. Block comments nest in Dart, Kotlin and Swift.
+func skipNestedBlockComment(code string, i int) (int, bool) {
+	depth := 0
+	for i < len(code) {
+		switch {
+		case hasPrefixAt(code, i, "/*"):
+			depth++
+			i += 2
+		case hasPrefixAt(code, i, "*/"):
+			depth--
+			i += 2
+			if depth == 0 {
+				return i, true
+			}
+		default:
+			i++
+		}
+	}
+	return len(code), false
+}
+
+func hasPrefixAt(code string, i int, prefix string) bool {
+	return i+len(prefix) <= len(code) && code[i:i+len(prefix)] == prefix
+}
+
+func isSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
+}

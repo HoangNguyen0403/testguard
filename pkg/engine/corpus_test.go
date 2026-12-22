@@ -323,7 +323,7 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "TS: commented-out helper declaration", dir: "testdata/corpus/ts_comment_helper_zero",
 			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "comment_helper.test.ts", Line: 4}}},
 		{name: "TS: empty body", dir: "testdata/corpus/ts_empty_body",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "empty.test.ts", Line: 1}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "empty.test.ts", Line: 1}}},
 		{name: "TS: render-only test", dir: "testdata/corpus/ts_render_only",
 			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "render.test.tsx", Line: 1}}},
 		{name: "TS: hollow text-only helper", dir: "testdata/corpus/ts_hollow_helper",

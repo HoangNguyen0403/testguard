@@ -101,7 +101,7 @@ func NewLexerWithJSX(src string, enableJSX bool) *Lexer {
 }
 
 func isIdentStart(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+	return c >= 0x80 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
 }
 
 func isIdentPart(c byte) bool {
