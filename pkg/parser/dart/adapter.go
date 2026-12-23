@@ -10,12 +10,9 @@ import (
 )
 
 var (
-	blocTestHeaderRegex = regexp.MustCompile(`(?s)\bblocTest\s*(?:<[^>]+>)?\s*\(\s*(?:"((?:\\.|[^"])+)"|'((?:\\.|[^'])+)')\s*,`)
-	unitTestHeaderRegex = regexp.MustCompile(`(?s)\b(?:test|testWidgets)\s*\(\s*(?:"((?:\\.|[^"])+)"|'((?:\\.|[^'])+)')\s*,\s*(\(.*?\)\s*(?:async\*?\s*)?(\{|=>))`)
-	seedRegex           = regexp.MustCompile(`(?s)\bseed\s*:\s*\(\)\s*=>\s*([^,]+),`)
-	actRegex            = regexp.MustCompile(`(?s)\bact\s*:\s*\([^)]*\)\s*(?:=>|\{)\s*(.*?)(?:,\s*\w+\s*:|\}\s*,|\);)`)
-	expectRegex         = regexp.MustCompile(`(?s)\bexpect\s*:\s*\(\)\s*=>\s*(\[.*?\])\s*,`)
-	assertionRegex      = regexp.MustCompile(`\b(expect|expectLater|verify|verifyNever|verifyInOrder|verifyZeroInteractions|verifyNoMoreInteractions|fail|expectAsync[0-6]|expectAsyncUntil[0-6])\s*\(`)
+	actRegex       = regexp.MustCompile(`(?s)\bact\s*:\s*\([^)]*\)\s*(?:=>|\{)\s*(.*?)(?:,\s*\w+\s*:|\}\s*,|\);)`)
+	expectRegex    = regexp.MustCompile(`(?s)\bexpect\s*:\s*\(\)\s*=>\s*(\[.*?\])\s*,`)
+	assertionRegex = regexp.MustCompile(`\b(expect|expectLater|verify|verifyNever|verifyInOrder|verifyZeroInteractions|verifyNoMoreInteractions|fail|expectAsync[0-6]|expectAsyncUntil[0-6])\s*\(`)
 )
 
 // MetaBlocStateType is the TestUnit.Meta key holding the state type argument S from blocTest<B, S>.
@@ -50,210 +47,165 @@ func (a *Adapter) IsGenerated(filePath string, header []byte) bool {
 	return false
 }
 
+// LocateTests scans Dart calls and builds their test units.
 func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit, error) {
-	var units []parser.TestUnit
 	src := string(source)
 	masked := maskCommentsAndStrings(src)
 	assertingHelpers := findAssertingHelpers(src)
 	assertingMethods := findAssertingMethods(src)
 	receivers := findDartReceivers(masked)
-	groups := findDartGroups(src)
+	calls, ownFunctions := scanDartCalls(src)
+	groups, skippedGroups := dartGroups(calls, src)
 	librarySkipped := hasLibrarySkip(src)
-	skippedGroups := findSkippedGroups(src, masked)
-	lineOffsets := []int{0}
-	for i := range len(src) {
-		if src[i] == '\n' {
-			lineOffsets = append(lineOffsets, i+1)
-		}
-	}
-	offsetToLine := func(byteOffset int) int {
-		low, high := 0, len(lineOffsets)-1
-		line := 1
-		for low <= high {
-			mid := (low + high) / 2
-			if lineOffsets[mid] <= byteOffset {
-				line = mid + 1
-				low = mid + 1
-			} else {
-				high = mid - 1
-			}
-		}
-		return line
-	}
+	lineOffsets := buildLineOffsets(src)
 
-	// 1. Locate blocTest invocations
-	blocMatches := blocTestHeaderRegex.FindAllStringSubmatchIndex(masked, -1)
-	for _, m := range blocMatches {
-		var testName string
-		if m[2] != -1 {
-			testName = src[m[2]:m[3]]
-		} else if m[4] != -1 {
-			testName = src[m[4]:m[5]]
-		}
-
-		// m[0] is the start of "blocTest". Find the opening paren of the call.
-		openParenRel := strings.Index(masked[m[0]:], "(")
-		if openParenRel == -1 {
+	var units []parser.TestUnit
+	lastTestEnd := -1
+	for _, call := range calls {
+		if call.start < lastTestEnd {
 			continue
 		}
-		openParen := m[0] + openParenRel
-		closeParen := findMatchingParen(src, openParen)
-		if closeParen == -1 {
+		if call.name != "test" && call.name != "testWidgets" && call.name != "blocTest" {
 			continue
 		}
-
-		// argsBody is from after the comma following the test name (m[1]) up to closeParen
-		argsBody := strings.TrimSpace(src[m[1]:closeParen])
-
-		unit := parser.TestUnit{
-			Name:       testName,
-			FilePath:   filePath,
-			StartLine:  offsetToLine(m[0]),
-			Kind:       "bloc",
-			RawBody:    argsBody,
-			Assertions: []string{"blocTest.expect"},
-			Scope:      computeScope(groups, m[0]),
+		if call.close < 0 {
+			return nil, fmt.Errorf("malformed test callback: unmatched paren in %s starting at line %d", filePath, offsetToLine(lineOffsets, call.open))
 		}
-
-		if stateType := extractBlocStateType(src, m[0]); stateType != "" {
-			unit.Meta = map[string]string{
-				MetaBlocStateType: stateType,
-			}
+		if !call.declaresTest(ownFunctions) {
+			continue
 		}
-
-		if seedVal := extractNamedArg(argsBody, "seed"); seedVal != "" {
-			unit.SeedBody = seedVal
-		} else if seedM := seedRegex.FindStringSubmatch(argsBody); len(seedM) > 1 {
-			unit.SeedBody = strings.TrimSpace(seedM[1])
-		}
-		if actM := actRegex.FindStringSubmatch(argsBody); len(actM) > 1 {
-			unit.ActBody = strings.TrimSpace(actM[1])
-		}
-		if expM := expectRegex.FindStringSubmatch(argsBody); len(expM) > 1 {
-			unit.ExpectBody = strings.TrimSpace(expM[1])
-		}
-
-		units = append(units, unit)
-	}
-
-	// Locate standard test() invocations
-	for offset := 0; offset < len(src); {
-		loc := unitTestHeaderRegex.FindStringSubmatchIndex(masked[offset:])
-		if loc == nil {
-			break
-		}
-
-		var testName string
-		if loc[2] != -1 {
-			testName = src[offset+loc[2] : offset+loc[3]]
+		if call.name == "blocTest" {
+			units = append(units, blocUnit(src, filePath, call, offsetToLine(lineOffsets, call.start), groups))
 		} else {
-			testName = src[offset+loc[4] : offset+loc[5]]
-		}
-		bodyType := src[offset+loc[8] : offset+loc[9]]
-		if bodyType == "{" {
-			cbStart := offset + loc[6]
-			openBrace := offset + loc[8]
-
-			closeBrace := findMatchingBrace(src, openBrace)
-			if closeBrace == -1 {
-				return nil, fmt.Errorf("malformed test callback: unmatched brace in %s starting at line %d", filePath, offsetToLine(openBrace))
+			unit, err := testUnit(src, masked, filePath, call, lineOffsets, assertingHelpers, assertingMethods, receivers, librarySkipped, skippedGroups, groups)
+			if err != nil {
+				return nil, err
 			}
-
-			body := src[cbStart : closeBrace+1]
-			assertions := extractDartAssertions(body, assertingHelpers, assertingMethods, receivers, testName)
-
-			unit := parser.TestUnit{
-				Name:       testName,
-				FilePath:   filePath,
-				StartLine:  offsetToLine(offset + loc[0]),
-				EndLine:    offsetToLine(closeBrace),
-				Kind:       "unit",
-				RawBody:    body,
-				Assertions: assertions,
-				Scope:      computeScope(groups, offset+loc[0]),
-				EmptyBody:  parser.IsBlank(src[openBrace+1 : closeBrace]),
-				NeverRuns:  testNeverRuns(src, masked, offset+loc[0], librarySkipped, skippedGroups),
-			}
-			if len(assertions) == 0 {
-				unit.Calls = parser.ListCalls(masked[openBrace+1:closeBrace], parser.CallSyntaxDart)
-			}
-
 			units = append(units, unit)
-			offset = closeBrace + 1
-		} else {
-			callOpenParenRel := strings.Index(masked[offset+loc[0]:], "(")
-			if callOpenParenRel == -1 {
-				offset += loc[1]
-				continue
-			}
-			callOpenParen := offset + loc[0] + callOpenParenRel
-			callCloseParen := findMatchingParen(src, callOpenParen)
-			if callCloseParen == -1 {
-				return nil, fmt.Errorf("malformed test callback: unmatched paren in %s starting at line %d", filePath, offsetToLine(callOpenParen))
-			}
-
-			exprStart := offset + loc[9]
-			exprEnd := callCloseParen
-			parenDepth := 0
-			braceDepth := 0
-			bracketDepth := 0
-			for i := exprStart; i < callCloseParen; {
-				next := skipCommentsAndStrings(src, i)
-				if next != i {
-					i = next
-					continue
-				}
-				switch src[i] {
-				case '<':
-					if closeAngle := findMatchingAngleBracket(src, i); closeAngle != -1 && closeAngle < callCloseParen {
-						i = closeAngle + 1
-						continue
-					}
-				case '(':
-					parenDepth++
-				case ')':
-					parenDepth--
-				case '{':
-					braceDepth++
-				case '}':
-					braceDepth--
-				case '[':
-					bracketDepth++
-				case ']':
-					bracketDepth--
-				case ',':
-					if parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 {
-						exprEnd = i
-						goto foundComma
-					}
-				}
-				i++
-			}
-		foundComma:
-
-			rawExpr := strings.TrimSpace(src[exprStart:exprEnd])
-			assertions := extractDartAssertions(rawExpr, assertingHelpers, assertingMethods, receivers, testName)
-
-			unit := parser.TestUnit{
-				Name:       testName,
-				FilePath:   filePath,
-				StartLine:  offsetToLine(offset + loc[0]),
-				EndLine:    offsetToLine(callCloseParen),
-				Kind:       "unit",
-				RawBody:    rawExpr,
-				Assertions: assertions,
-				Scope:      computeScope(groups, offset+loc[0]),
-				NeverRuns:  testNeverRuns(src, masked, offset+loc[0], librarySkipped, skippedGroups),
-			}
-			if len(assertions) == 0 {
-				unit.Calls = parser.ListCalls(masked[exprStart:exprEnd], parser.CallSyntaxDart)
-			}
-
-			units = append(units, unit)
-			offset = callCloseParen + 1
 		}
+		lastTestEnd = call.close + 1
 	}
 	return units, nil
+}
+
+// dartGroups selects group calls for scope and skip inheritance.
+func dartGroups(calls []dartCall, src string) ([]dartCall, []dartCall) {
+	var groups, skipped []dartCall
+	for _, call := range calls {
+		if call.name != "group" {
+			continue
+		}
+		if !call.dynamic || !call.dotted {
+			groups = append(groups, call)
+		}
+		if span, ok := call.namedArgs["skip"]; ok && hasAlwaysSkip(src, span) {
+			skipped = append(skipped, call)
+		}
+	}
+	return groups, skipped
+}
+
+// buildLineOffsets indexes source lines for byte-offset lookup.
+func buildLineOffsets(src string) []int {
+	offsets := []int{0}
+	for i := range len(src) {
+		if src[i] == '\n' {
+			offsets = append(offsets, i+1)
+		}
+	}
+	return offsets
+}
+
+// offsetToLine maps a source byte offset to a one-based line number.
+func offsetToLine(offsets []int, byteOffset int) int {
+	low, high, line := 0, len(offsets)-1, 1
+	for low <= high {
+		mid := (low + high) / 2
+		if offsets[mid] <= byteOffset {
+			line = mid + 1
+			low = mid + 1
+		} else {
+			high = mid - 1
+		}
+	}
+	return line
+}
+
+// blocUnit builds a TestUnit from a parsed blocTest call.
+func blocUnit(src, filePath string, call dartCall, startLine int, groups []dartCall) parser.TestUnit {
+	rawBody := ""
+	if call.rest > 0 && call.rest <= call.close {
+		rawBody = strings.TrimSpace(src[call.rest:call.close])
+	}
+	unit := parser.TestUnit{
+		Name: call.title, FilePath: filePath, StartLine: startLine, Kind: "bloc",
+		RawBody: rawBody, Assertions: []string{"blocTest.expect"},
+		Scope: computeScope(groups, call.start),
+	}
+	if call.dynamic {
+		unit.Meta = map[string]string{"title_dynamic": "true"}
+	}
+	if stateType := call.stateType(); stateType != "" {
+		if unit.Meta == nil {
+			unit.Meta = make(map[string]string)
+		}
+		unit.Meta[MetaBlocStateType] = stateType
+	}
+	if span, ok := call.namedArgs["seed"]; ok {
+		unit.SeedBody = dartNamedValue(src, span)
+	}
+	if m := actRegex.FindStringSubmatch(rawBody); len(m) > 1 {
+		unit.ActBody = strings.TrimSpace(m[1])
+	}
+	if m := expectRegex.FindStringSubmatch(rawBody); len(m) > 1 {
+		unit.ExpectBody = strings.TrimSpace(m[1])
+	}
+	return unit
+}
+
+// testUnit builds a standard unit and extracts assertions or calls.
+func testUnit(src, masked, filePath string, call dartCall, lineTable []int, assertingHelpers, assertingMethods map[string]bool, receivers map[string]string, librarySkipped bool, skippedGroups, groups []dartCall) (parser.TestUnit, error) {
+	unit := parser.TestUnit{
+		Name: call.title, FilePath: filePath, StartLine: offsetToLine(lineTable, call.start),
+		EndLine: offsetToLine(lineTable, call.close), Kind: "unit",
+		Scope: computeScope(groups, call.start),
+	}
+	if call.dynamic {
+		unit.Meta = map[string]string{"title_dynamic": "true"}
+	}
+	if call.callbackLiteral {
+		if call.bodyBlock {
+			bodyStart := call.bodySpan[0]
+			bodyEnd := call.bodySpan[1]
+			if bodyEnd < bodyStart-1 {
+				return parser.TestUnit{}, fmt.Errorf("malformed test callback: unmatched brace in %s starting at line %d", filePath, offsetToLine(lineTable, bodyStart-1))
+			}
+			unit.RawBody = src[call.callbackSpan[0] : bodyEnd+1]
+			unit.EmptyBody = parser.IsBlank(src[bodyStart:bodyEnd])
+			unit.EndLine = offsetToLine(lineTable, bodyEnd)
+			unit.Assertions = extractDartAssertions(unit.RawBody, assertingHelpers, assertingMethods, receivers, call.title)
+			if len(unit.Assertions) == 0 {
+				unit.Calls = parser.ListCalls(masked[bodyStart:bodyEnd], parser.CallSyntaxDart)
+			}
+		} else {
+			unit.RawBody = strings.TrimSpace(src[call.bodySpan[0]:call.bodySpan[1]])
+			unit.Assertions = extractDartAssertions(unit.RawBody, assertingHelpers, assertingMethods, receivers, call.title)
+			if len(unit.Assertions) == 0 {
+				unit.Calls = parser.ListCalls(masked[call.bodySpan[0]:call.bodySpan[1]], parser.CallSyntaxDart)
+			}
+		}
+	} else {
+		unit.RawBody = strings.TrimSpace(src[call.callbackSpan[0]:call.callbackSpan[1]])
+		unit.Assertions = extractDartAssertions(unit.RawBody, assertingHelpers, assertingMethods, receivers, call.title)
+		if len(unit.Assertions) == 0 {
+			unit.Calls = parser.ListCalls(masked[call.callbackSpan[0]:call.callbackSpan[1]], parser.CallSyntaxDart)
+			if dartCallableReference(unit.RawBody) {
+				unit.Calls = []string{unit.RawBody}
+			}
+		}
+	}
+	unit.NeverRuns = testNeverRuns(src, call, librarySkipped, skippedGroups)
+	return unit, nil
 }
 
 func extractDartAssertions(body string, assertingHelpers, assertingMethods map[string]bool, receivers map[string]string, testName string) []string {
@@ -517,7 +469,6 @@ func isAssertingReceiverCall(receiver, method string, assertingMethods map[strin
 	}
 	return assertingMethods[method]
 }
-
 
 var forbiddenHelpers = map[string]bool{
 	"if":                       true,
@@ -903,171 +854,12 @@ func readDartStringLiteral(src string, start int) (string, int) {
 	return src[contentStart:contentEnd], end
 }
 
-func extractNamedArg(argsBody, name string) string {
-	n := len(argsBody)
-	for i := 0; i < n; {
-		next := skipCommentsAndStrings(argsBody, i)
-		if next != i {
-			i = next
-			continue
-		}
-		if strings.HasPrefix(argsBody[i:], name) && (i == 0 || !isIdentPart(argsBody[i-1])) && (i+len(name) >= n || !isIdentPart(argsBody[i+len(name)])) {
-			colon := skipWhitespaceAndOnlyComments(argsBody, i+len(name))
-			if colon < n && argsBody[colon] == ':' {
-				valStart := skipWhitespaceAndOnlyComments(argsBody, colon+1)
-				if strings.HasPrefix(argsBody[valStart:], "()") {
-					afterParen := skipWhitespaceAndOnlyComments(argsBody, valStart+2)
-					if strings.HasPrefix(argsBody[afterParen:], "=>") {
-						valStart = skipWhitespaceAndOnlyComments(argsBody, afterParen+2)
-					}
-				}
-				parenDepth := 0
-				bracketDepth := 0
-				braceDepth := 0
-				valEnd := valStart
-				for valEnd < n {
-					nextEnd := skipCommentsAndStrings(argsBody, valEnd)
-					if nextEnd != valEnd {
-						valEnd = nextEnd
-						continue
-					}
-					c := argsBody[valEnd]
-					if c == '(' {
-						parenDepth++
-					} else if c == ')' {
-						if parenDepth > 0 {
-							parenDepth--
-						}
-					} else if c == '[' {
-						bracketDepth++
-					} else if c == ']' {
-						if bracketDepth > 0 {
-							bracketDepth--
-						}
-					} else if c == '{' {
-						braceDepth++
-					} else if c == '}' {
-						if braceDepth > 0 {
-							braceDepth--
-						}
-					} else if c == ',' && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
-						break
-					}
-					valEnd++
-				}
-				return strings.TrimSpace(argsBody[valStart:valEnd])
-			}
-		}
-		i++
-	}
-	return ""
-}
-
-func extractBlocStateType(src string, blocOffset int) string {
-	i := blocOffset + 8 // len("blocTest")
-	n := len(src)
-	for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r') {
-		i++
-	}
-	if i < n && src[i] == '<' {
-		closeAngle := findMatchingAngleBracket(src, i)
-		if closeAngle != -1 {
-			typeArgs := src[i+1 : closeAngle]
-			depth := 0
-			for j := range len(typeArgs) {
-				if typeArgs[j] == '<' {
-					depth++
-				} else if typeArgs[j] == '>' {
-					if depth > 0 {
-						depth--
-					}
-				} else if typeArgs[j] == ',' && depth == 0 {
-					return strings.TrimSpace(typeArgs[j+1:])
-				}
-			}
-		}
-	}
-	return ""
-}
-func findDartGroups(src string) []dartGroup {
-	var groups []dartGroup
-	n := len(src)
-
-	for i := 0; i < n; {
-		next := skipCommentsAndStrings(src, i)
-		if next != i {
-			i = next
-			continue
-		}
-
-		if strings.HasPrefix(src[i:], "group") && (i == 0 || !isIdentPart(src[i-1])) && (i+5 >= n || !isIdentPart(src[i+5])) {
-			isMethodCall := false
-			for p := i - 1; p >= 0; p-- {
-				if src[p] == ' ' || src[p] == '\t' || src[p] == '\r' || src[p] == '\n' {
-					continue
-				}
-				if src[p] == '.' {
-					isMethodCall = true
-				}
-				break
-			}
-			if isMethodCall {
-				i += 5
-				continue
-			}
-
-			j := skipWhitespaceAndOnlyComments(src, i+5)
-			if j < n && src[j] == '(' {
-				k := skipWhitespaceAndOnlyComments(src, j+1)
-				title, afterStr := readDartStringLiteral(src, k)
-				if afterStr > k {
-					p := skipWhitespaceAndOnlyComments(src, afterStr)
-					if p < n && src[p] == ',' {
-						cbStart := skipWhitespaceAndOnlyComments(src, p+1)
-						if cbStart < n && src[cbStart] == '(' {
-							parenClose := findMatchingParen(src, cbStart)
-							if parenClose != -1 {
-								afterParen := skipWhitespaceAndOnlyComments(src, parenClose+1)
-								if strings.HasPrefix(src[afterParen:], "async*") {
-									afterParen = skipWhitespaceAndOnlyComments(src, afterParen+6)
-								} else if strings.HasPrefix(src[afterParen:], "async") && (afterParen+5 >= n || !isIdentPart(src[afterParen+5])) {
-									afterParen = skipWhitespaceAndOnlyComments(src, afterParen+5)
-								} else if strings.HasPrefix(src[afterParen:], "sync*") {
-									afterParen = skipWhitespaceAndOnlyComments(src, afterParen+5)
-								}
-
-								if afterParen < n && src[afterParen] == '{' {
-									closeBrace := findMatchingBrace(src, afterParen)
-									if closeBrace != -1 {
-										groups = append(groups, dartGroup{
-											title: title,
-											start: afterParen,
-											end:   closeBrace,
-										})
-										i = afterParen + 1
-										continue
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			i += 5
-			continue
-		}
-
-		i++
-	}
-
-	return groups
-}
-
-func computeScope(groups []dartGroup, testOffset int) string {
+// computeScope joins enclosing group titles from outermost to innermost.
+func computeScope(groups []dartCall, testOffset int) string {
 	var enclosing []string
-	for _, g := range groups {
-		if g.start < testOffset && testOffset < g.end {
-			enclosing = append(enclosing, g.title)
+	for _, group := range groups {
+		if group.start < testOffset && testOffset < group.close {
+			enclosing = append(enclosing, group.title)
 		}
 	}
 	return strings.Join(enclosing, " > ")
@@ -1147,7 +939,7 @@ func findMatchingAngleBracket(src string, openAngle int) int {
 			if depth == 0 {
 				return i
 			}
-		} else if src[i] == ';' || src[i] == '{' || src[i] == '}' || src[i] == '(' || src[i] == ')' {
+		} else if src[i] == ';' || src[i] == '{' || src[i] == '}' {
 			return -1
 		}
 		i++

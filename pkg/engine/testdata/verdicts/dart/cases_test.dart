@@ -55,4 +55,7 @@ void main() {
   },
     // broken since 3.0
     skip: 'later');
+  test('callback after timeout', timeout: const Duration(seconds: 1), shared);
+  test(skip: true, 'skip before callback', () {});
+  test('empty ' '' , () {});
 }
