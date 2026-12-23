@@ -156,6 +156,51 @@ extension LoginTests.Unknown { func testA() { render() } }`, found: true, want: 
 	}
 }
 
+func TestSwiftAdapter_TypeHeadersDoNotConsumeFollowingBraces(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+	}{
+		{name: "import struct", source: "import struct Foundation.Data\nclass ATests: XCTestCase { func testA() {} }"},
+		{name: "import class", source: "import class UIKit.UIView\nclass ATests: XCTestCase { func testA() {} }"},
+		{name: "import enum", source: "import enum Foo.Bar\nclass ATests: XCTestCase { func testA() {} }"},
+		{name: "import protocol", source: "import protocol Foo.Bar\nclass ATests: XCTestCase { func testA() {} }"},
+		{name: "actor method closure", source: `actor EventLoopBoundActor {
+	nonisolated func assumeInLoop() -> Int {
+		self.assumeIsolated { actor in
+			actor.counter
+		}
+	}
+}
+final class SerialExecutorTests: XCTestCase { func testA() {} }`},
+		{name: "closure parameter named actor", source: `func collect() {
+	items.map { actor in { actor.run() } }
+}
+class ATests: XCTestCase { func testA() {} }`},
+		{name: "parameter modifier named struct", source: `func make(struct name: String) {}
+class ATests: XCTestCase { func testA() {} }`},
+		{name: "generic and where header", source: `class A<T: Equatable>: XCTestCase where T: Hashable { func testA() {} }`},
+		{name: "sendable protocol parent", source: `final class ATests: XCTestCase, @unchecked Sendable { func testA() {} }`},
+		{name: "qualified extension", source: `extension Outer.Inner where T: P { @Test func a() {} }`},
+		{name: "multiline commented header", source: `class ATests /* name */ <
+		T: Equatable
+	> /* parent */ : /* protocol */ XCTestCase
+	where T: Hashable
+	{ func testA() {} }`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			units, err := swift.NewAdapter().LocateTests([]byte(tt.source), "CaseTests.swift")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(units) != 1 || !units[0].EmptyBody {
+				t.Fatalf("units=%+v, want one empty test", units)
+			}
+		})
+	}
+}
+
 func TestSwiftAdapter_IgnoreLine(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "IgnoreTests.swift")

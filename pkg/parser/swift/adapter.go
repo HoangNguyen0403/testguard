@@ -728,11 +728,11 @@ func collectSwiftTypeInfo(src, masked string) (map[string]swiftTypeInfo, map[int
 		keyword := strings.TrimSpace(src[i : i+keywordLen])
 		nameStart := skipWhitespaceAndComments(src, i+keywordLen)
 		_, name, afterName := readIdent(src, nameStart)
-		if name == "" {
+		if name == "" || name == "in" {
 			i += keywordLen
 			continue
 		}
-		open, parents := swiftTypeHeader(masked, afterName)
+		open, parents := swiftTypeHeader(masked, afterName, keyword == "extension")
 		if open < 0 {
 			i = afterName
 			continue
@@ -789,17 +789,40 @@ func swiftDeclLine(src string, funcOffset int, lineOffsets []int) int {
 }
 
 // swiftTypeHeader returns the opening brace and parent/protocol names from the
-// type's own inheritance clause. src is masked, so comments and literals are blank.
-func swiftTypeHeader(src string, start int) (int, []string) {
-	angle, paren, bracket := 0, 0, 0
-	inParents := false
-	var parents []string
-	for i := start; i < len(src); {
-		if angle == 0 && paren == 0 && bracket == 0 && strings.HasPrefix(src[i:], "where") &&
-			(i == 0 || !isIdentPart(src[i-1])) {
-			break
+// type's own header. src is masked, so comments and literals are blank.
+func swiftTypeHeader(src string, start int, isExtension bool) (int, []string) {
+	i := skipWhitespaceAndComments(src, start)
+	if isExtension {
+		for i < len(src) && src[i] == '.' {
+			i = skipWhitespaceAndComments(src, i+1)
+			_, name, end := readIdent(src, i)
+			if name == "" {
+				return -1, nil
+			}
+			i = skipWhitespaceAndComments(src, end)
 		}
-		if inParents && angle == 0 && isIdentStart(src[i]) {
+	}
+	if i < len(src) && src[i] == '<' {
+		i = skipHeaderGroup(src, i, '<', '>')
+		if i < 0 {
+			return -1, nil
+		}
+		i = skipWhitespaceAndComments(src, i)
+	}
+	if i < len(src) && src[i] != ':' && src[i] != '{' && !isSwiftWhere(src, i) {
+		return -1, nil
+	}
+
+	angle, paren, bracket := 0, 0, 0
+	inParents, inWhere := false, false
+	var parents []string
+	for i < len(src) {
+		if angle == 0 && paren == 0 && bracket == 0 && isSwiftWhere(src, i) {
+			inWhere = true
+			i += len("where")
+			continue
+		}
+		if inParents && !inWhere && angle == 0 && isIdentStart(src[i]) {
 			_, name, end := readIdent(src, i)
 			if name != "" {
 				for {
@@ -830,9 +853,12 @@ func swiftTypeHeader(src string, start int) (int, []string) {
 		case '(':
 			paren++
 		case ')':
-			if paren > 0 {
-				paren--
+			if paren == 0 {
+				return -1, nil
 			}
+			paren--
+		case '}', ';':
+			return -1, nil
 		case '[':
 			bracket++
 		case ']':
@@ -844,13 +870,39 @@ func swiftTypeHeader(src string, start int) (int, []string) {
 				return i, parents
 			}
 		case ':':
-			if angle == 0 && paren == 0 && bracket == 0 {
+			if angle == 0 && paren == 0 && bracket == 0 && !inWhere {
 				inParents = true
 			}
 		}
 		i++
 	}
 	return -1, nil
+}
+
+func isSwiftWhere(src string, i int) bool {
+	return strings.HasPrefix(src[i:], "where") &&
+		(i == 0 || !isIdentPart(src[i-1])) &&
+		(i+len("where") == len(src) || !isIdentPart(src[i+len("where")]))
+}
+
+func skipHeaderGroup(src string, start int, open, close byte) int {
+	depth := 0
+	for i := start; i < len(src); i++ {
+		switch src[i] {
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		case '{', '}', ';':
+			if depth == 1 {
+				return -1
+			}
+		}
+	}
+	return -1
 }
 
 // swiftDisabledTypePrefix reports whether the target or any declared enclosing
