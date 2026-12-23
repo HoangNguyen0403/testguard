@@ -37,6 +37,25 @@ func lexTestBody(unit parser.TestUnit) []ts.Token {
 	return ts.NewLexerWithJSX(unit.RawBody, enableJSX).Tokenize()
 }
 
+// testAssertions reads the checks of a test body, crediting the functions its
+// file imports from an assert module as helpers.
+func testAssertions(unit parser.TestUnit, tokens []ts.Token) []ts.AssertionInfo {
+	return ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), importedChecks(unit))
+}
+
+// importedChecks reads the check names the parser recorded for the unit's file.
+func importedChecks(unit parser.TestUnit) map[string]bool {
+	names := unit.Meta["imported_checks"]
+	if names == "" {
+		return nil
+	}
+	checks := make(map[string]bool)
+	for _, name := range strings.Split(names, ",") {
+		checks[name] = true
+	}
+	return checks
+}
+
 // bodyStartLine returns the original 1-based file line holding the first byte
 // of RawBody. RawBody starts after the declaration title, so a multi-line
 // declaration would otherwise shift every statement-level diagnostic by the
@@ -231,7 +250,7 @@ func (r *SnapshotOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), nil)
+	assertions := testAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
@@ -412,7 +431,7 @@ func (r *CatchOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), nil)
+	assertions := testAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
@@ -527,7 +546,7 @@ func (r *ConditionalAssertRule) Evaluate(unit parser.TestUnit) []models.Violatio
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), nil)
+	assertions := testAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
@@ -1210,7 +1229,7 @@ func NewExistenceOnlyRule() *ExistenceOnlyRule {
 // Evaluate checks whether all assertions are existence or truthiness matchers.
 func (r *ExistenceOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	tokens := lexTestBody(unit)
-	assertions := ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), nil)
+	assertions := testAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
@@ -1266,7 +1285,7 @@ func (r *SelfMockRule) Evaluate(unit parser.TestUnit) []models.Violation {
 		return nil
 	}
 
-	assertions := ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), nil)
+	assertions := testAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
@@ -1652,11 +1671,37 @@ func expressionEnd(tokens []ts.Token, start int) int {
 			}
 		}
 		if depth == 0 && k+1 < n && tokens[k+1].Line > tokens[k].Line &&
-			!expressionNeedsRightOperand(tokens[k].Value) && !continuesPreviousExpression(tokens[k+1].Value) {
+			!needsRightOperand(tokens, start, k) && !continuesPreviousExpression(tokens[k+1].Value) {
 			return k + 1
 		}
 	}
 	return n
+}
+
+// needsRightOperand reports whether the token at k cannot end an expression. A
+// >, >> or >>> that closes as many < as the expression opened ends a type
+// annotation, not a comparison, so it needs no right operand.
+func needsRightOperand(tokens []ts.Token, start, k int) bool {
+	if !expressionNeedsRightOperand(tokens[k].Value) {
+		return false
+	}
+	return !closesTypeArgument(tokens, start, k)
+}
+
+// closesTypeArgument reports whether the token at k is a `>` with a `<` in front
+// of it in the same expression, as in `b as Foo<Bar>`. At the end of a line such
+// a `>` ends a type; without the `<` it is a comparison that goes on. The lexer
+// reads `>>` as two tokens, so no other token can close a type.
+func closesTypeArgument(tokens []ts.Token, start, k int) bool {
+	if tokens[k].Value != ">" {
+		return false
+	}
+	for j := start; j < k; j++ {
+		if tokens[j].Value == "<" {
+			return true
+		}
+	}
+	return false
 }
 
 // expressionNeedsRightOperand reports tokens that cannot finish an expression,

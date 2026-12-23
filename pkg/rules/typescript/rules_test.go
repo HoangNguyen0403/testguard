@@ -1312,6 +1312,48 @@ func TestConditionalAssertBranchTotality(t *testing.T) {
 			expected: 0,
 		},
 		{
+			name: "ternary arm ending in a type annotation",
+			body: `
+    const v = cond ? a : b as Foo<Bar>
+    expect(v).toBe(1)
+`,
+			expected: 0,
+		},
+		{
+			name: "ternary arm ending in a nested type annotation",
+			body: `
+    const v = cond ? a : b as Foo<Bar<Baz>>
+    expect(v).toBe(1)
+`,
+			expected: 0,
+		},
+		{
+			name: "ternary arm ending in an arrow body of a type",
+			body: `
+    const pick = flag ? () => one : () => two as Foo<Bar>
+    expect(pick()()).toBe(1)
+`,
+			expected: 0,
+		},
+		{
+			name: "type after a comparison in the same ternary",
+			body: `
+    const v = flag ? i < 3 : b as Foo<Bar>
+    expect(v).toBe(1)
+`,
+			expected: 0,
+		},
+		{
+			name: "comparison over two lines stays one expression",
+			body: `
+    const r = flag ? expect(a >
+      b).toBe(true) : undefined
+    record(r)
+`,
+			expected: 1,
+			line:     6,
+		},
+		{
 			name: "multi-line ternary leaves a following if check on its line",
 			body: `
     const x = flag
@@ -1976,4 +2018,55 @@ func TestTrustBoundaryProbeNoFindings(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestImportedChecksInRules checks that a unit whose file imports a check by
+// name is read with that check credited, so the rules see it as an assertion.
+func TestImportedChecksInRules(t *testing.T) {
+	imported := map[string]string{"imported_checks": "strictEqual"}
+
+	t.Run("an unconditional check behind an if", func(t *testing.T) {
+		unit := parser.TestUnit{
+			Name: "same value", FilePath: "checks.test.ts", StartLine: 4, Meta: imported,
+			RawBody: `
+    strictEqual(add(1, 2), 3);
+    if (flag) {
+      expect(flag).toBe(true);
+    }
+`,
+		}
+		if v := typescript.NewConditionalAssertRule().Evaluate(unit); len(v) != 0 {
+			t.Fatalf("expected no conditional finding, got %+v", v)
+		}
+	})
+
+	t.Run("existence alone is not existence only", func(t *testing.T) {
+		unit := parser.TestUnit{
+			Name: "defined and equal", FilePath: "checks.test.ts", StartLine: 9, Meta: imported,
+			RawBody: `
+    const r = add(1, 2);
+    expect(r).toBeDefined();
+    strictEqual(r, 3);
+`,
+		}
+		if v := typescript.NewExistenceOnlyRule().Evaluate(unit); len(v) != 0 {
+			t.Fatalf("expected no existence-only finding, got %+v", v)
+		}
+	})
+
+	t.Run("an imported check only behind an if", func(t *testing.T) {
+		unit := parser.TestUnit{
+			Name: "conditional equality", FilePath: "checks.test.ts", StartLine: 14, Meta: imported,
+			RawBody: `
+    const r = add(1, 2);
+    if (flag) {
+      strictEqual(r, 3);
+    }
+`,
+		}
+		v := typescript.NewConditionalAssertRule().Evaluate(unit)
+		if len(v) != 1 || v[0].RuleID != "GUARD-TS-CONDITIONAL-ASSERT" {
+			t.Fatalf("expected one conditional finding, got %+v", v)
+		}
+	})
 }

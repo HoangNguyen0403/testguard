@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // AssertionInfo captures the classified properties of a real test assertion.
@@ -56,9 +58,10 @@ type helperIndex map[string][]helperScope
 // fileAnalysis carries the per-file facts that per-test assertion classification
 // needs, so the whole token stream is scanned once per file.
 type fileAnalysis struct {
-	helpers    helperIndex
-	verifiers  map[string]bool // local names bound to ts-mockito's verify
-	namespaces map[string]bool // local names bound to the ts-mockito module
+	helpers        helperIndex
+	importedChecks []string        // local names imported from an assert module
+	verifiers      map[string]bool // local names bound to ts-mockito's verify
+	namespaces     map[string]bool // local names bound to the ts-mockito module
 }
 
 // tsMockitoModule is the only module whose bare verify is a verification call;
@@ -73,76 +76,84 @@ var tsMockitoMatchers = map[string]bool{
 	"atLeast": true, "atMost": true, "between": true,
 }
 
-// analyzeFile scans the token stream once for the facts every test body needs:
-// visible asserting helpers and the local bindings of ts-mockito.
-func analyzeFile(src string, matcher tokenMatcher) fileAnalysis {
-	verifiers, namespaces := collectTsMockitoBindings(matcher.tokens)
-	facts := fileAnalysis{verifiers: verifiers, namespaces: namespaces}
+// analyzeFile collects the facts every test body needs: the checks the file
+// imports from an assert module, visible in the whole file, the asserting
+// helpers it declares, and the local bindings of ts-mockito. imports is the
+// file's import list, or nil for a bare test body.
+func analyzeFile(src string, matcher tokenMatcher, imports []importedName) fileAnalysis {
+	verifiers, namespaces := collectTsMockitoBindings(imports)
+	facts := fileAnalysis{
+		helpers:    helperIndex{},
+		verifiers:  verifiers,
+		namespaces: namespaces,
+	}
+	for _, name := range importedCheckNames(imports) {
+		facts.helpers[name] = append(facts.helpers[name], helperScope{start: 0, end: len(src)})
+		facts.importedChecks = append(facts.importedChecks, name)
+	}
 	facts.helpers = collectHelperScopes(src, matcher, facts)
 	return facts
+}
+
+// importedCheckNames returns the local names a file imports by name from an
+// assert module, in import order. Default and namespace imports bind a module
+// object rather than assertions, and exported error classes are not checks.
+func importedCheckNames(imports []importedName) []string {
+	var names []string
+	for _, imp := range imports {
+		if !assertModule(imp.module) || imp.name == "default" || imp.name == "*" {
+			continue
+		}
+		if first, _ := utf8.DecodeRuneInString(imp.name); unicode.IsUpper(first) {
+			continue
+		}
+		names = append(names, imp.local)
+	}
+	return names
+}
+
+// assertModule reports whether a module exports assertions by name: a path
+// whose last part is `assert`, with or without a script extension, or
+// `assert/strict`; and @effect/vitest/utils.
+func assertModule(module string) bool {
+	if module == "@effect/vitest/utils" {
+		return true
+	}
+	parts := strings.Split(strings.TrimPrefix(module, "node:"), "/")
+	last := trimScriptExt(parts[len(parts)-1])
+	if last == "assert" {
+		return true
+	}
+	return last == "strict" && len(parts) > 1 && trimScriptExt(parts[len(parts)-2]) == "assert"
+}
+
+// trimScriptExt drops a trailing script extension from a module path part.
+func trimScriptExt(part string) string {
+	for _, ext := range []string{".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts"} {
+		if strings.HasSuffix(part, ext) {
+			return strings.TrimSuffix(part, ext)
+		}
+	}
+	return part
 }
 
 // collectTsMockitoBindings returns the local names bound to ts-mockito's verify
 // and to the ts-mockito module itself, so an aliased or namespaced import is
 // recognised while an unrelated or shadowed `verify` is not.
-func collectTsMockitoBindings(tokens []Token) (verifiers, namespaces map[string]bool) {
+func collectTsMockitoBindings(imports []importedName) (verifiers, namespaces map[string]bool) {
 	verifiers = map[string]bool{}
 	namespaces = map[string]bool{}
-	n := len(tokens)
-
-	for i := 0; i < n; i++ {
-		if tokens[i].Value != "import" || (i > 0 && (tokens[i-1].Value == "." || tokens[i-1].Value == "?.")) {
+	for _, imp := range imports {
+		if imp.module != tsMockitoModule {
 			continue
 		}
-
-		var clauseVerifiers []string
-		var clauseNamespaces []string
-		inBraces := false
-		k := i + 1
-		for ; k < n && tokens[k].Value != "from" && tokens[k].Type != TokenString && tokens[k].Type != TokenTemplate; k++ {
-			switch tokens[k].Value {
-			case "{":
-				inBraces = true
-			case "}":
-				inBraces = false
-			case "*":
-				if k+2 < n && tokens[k+1].Value == "as" && tokens[k+2].Type == TokenIdent {
-					clauseNamespaces = append(clauseNamespaces, tokens[k+2].Value)
-					k += 2
-				}
-			case "verify":
-				if !inBraces {
-					break
-				}
-				if k+2 < n && tokens[k+1].Value == "as" && tokens[k+2].Type == TokenIdent {
-					clauseVerifiers = append(clauseVerifiers, tokens[k+2].Value)
-					k += 2
-					continue
-				}
-				clauseVerifiers = append(clauseVerifiers, "verify")
-			}
-		}
-		if k < n && tokens[k].Value == "from" {
-			k++
-		}
-		if k >= n {
-			continue
-		}
-		specifier := tokens[k]
-		if specifier.Type != TokenString && specifier.Type != TokenTemplate {
-			continue
-		}
-		if strings.Trim(specifier.Value, "'\"`") != tsMockitoModule {
-			continue
-		}
-		for _, name := range clauseVerifiers {
-			verifiers[name] = true
-		}
-		for _, name := range clauseNamespaces {
-			namespaces[name] = true
+		switch imp.name {
+		case "verify":
+			verifiers[imp.local] = true
+		case "*":
+			namespaces[imp.local] = true
 		}
 	}
-
 	return verifiers, namespaces
 }
 
@@ -164,7 +175,7 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 	shadowed := make(map[string]bool)
 	for k := 0; k < m; k++ {
 		tok := subTokens[k]
-		if tok.Value == "const" || tok.Value == "let" || tok.Value == "var" || tok.Value == "function" {
+		if declaresName(subTokens, k) || tok.Value == "function" {
 			if k+1 < m && subTokens[k+1].Type == TokenIdent {
 				shadowed[subTokens[k+1].Value] = true
 			}
@@ -646,7 +657,7 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 		// the assert*/expect*/verify* convention, as the Go and Kotlin adapters
 		// already credit (assertValidUser(...), page.expectTitle(...)).
 		if tok.Type == TokenIdent && assertingHelperName.MatchString(tok.Value) && !shadowed[tok.Value] {
-			declarationName := prevTokVal == "function" || prevTokVal == "const" || prevTokVal == "let" || prevTokVal == "var"
+			declarationName := prevTokVal == "function" || declaresName(subTokens, i-1)
 			if !declarationName && i+1 < m && subTokens[i+1].Value == "(" {
 				if closeParen := sub.closing(i + 1); closeParen != -1 && !isMethodDefinition(subTokens, m, closeParen) {
 					astart := tok.Offset
@@ -741,8 +752,9 @@ func helperScopeAt(helpers helperIndex, name string, offset int) (helperScope, b
 // caller has already classified, treated as visible file-wide; the adapter
 // passes nil because declaration scopes are derived from the source itself.
 func FindAssertions(src string, tokens []Token, startOffset, endOffset int, assertingHelpers map[string]bool) []AssertionInfo {
+	// A test body holds no imports, so it credits no imported check itself.
 	matcher := newTokenMatcher(tokens)
-	facts := analyzeFile(src, matcher)
+	facts := analyzeFile(src, matcher, nil)
 	for name := range assertingHelpers {
 		facts.helpers[name] = append(facts.helpers[name], helperScope{start: 0, end: len(src)})
 	}
@@ -755,6 +767,9 @@ func FindAssertions(src string, tokens []Token, startOffset, endOffset int, asse
 // throughout its own block regardless of declaration order.
 func collectHelperScopes(src string, matcher tokenMatcher, facts fileAnalysis) helperIndex {
 	tokens := matcher.tokens
+	// One hop only: a helper's own body is read with the imported checks, never
+	// with the helpers of the file, so its credit does not depend on where the
+	// other helper stands.
 	index := helperIndex{}
 	var enclosing []int
 	for i, tok := range tokens {
@@ -790,7 +805,10 @@ func collectHelperScopes(src string, matcher tokenMatcher, facts fileAnalysis) h
 		}
 		index[name] = append(index[name], scope)
 	}
-	return index
+	for name, scopes := range index {
+		facts.helpers[name] = append(facts.helpers[name], scopes...)
+	}
+	return facts.helpers
 }
 
 // skipTypeAnnotation advances past an optional `: Type` annotation and the `=`
@@ -908,7 +926,7 @@ func helperBodyAt(src string, tokens []Token, matcher tokenMatcher, i int) (stri
 		}
 	}
 
-	if tok.Value != "const" && tok.Value != "let" && tok.Value != "var" {
+	if !declaresName(tokens, i) {
 		return "", helperScope{}
 	}
 	if i+1 >= n || tokens[i+1].Type != TokenIdent {

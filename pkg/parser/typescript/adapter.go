@@ -175,7 +175,8 @@ func (m tokenMatcher) closing(openIdx int) int {
 		return -1
 	}
 	if open == "<" {
-		// Angle brackets also compare, so they are scanned as before.
+		// Angle brackets also compare, so they are not in the table and their
+		// partner is searched.
 		depth := 0
 		for k := openIdx; k < len(m.tokens); k++ {
 			switch m.tokens[k].Value {
@@ -346,14 +347,8 @@ func (f *fileContext) scopeRootIndex(i int) (start, open int, ok bool) {
 		return -1, -1, false
 	}
 	member := prevTokVal == "." || prevTokVal == "?."
-	if member {
-		if i < 2 {
-			return -1, -1, false
-		}
-		owner := tokens[i-2]
-		if owner.Type != TokenIdent || !(knownTestNames[owner.Value] || f.own.has(owner.Value)) {
-			return -1, -1, false
-		}
+	if member && !f.namedChain(i) {
+		return -1, -1, false
 	}
 	switch tokens[i].Value {
 	case "describe", "context", "suite":
@@ -369,6 +364,22 @@ func (f *fileContext) scopeRootIndex(i int) (start, open int, ok bool) {
 		return -1, -1, false
 	}
 	return i, openIdx, true
+}
+
+// namedChain reports whether the plain member chain ending in front of the
+// token at i starts with a known or an own name: test.describe(...),
+// test.options.describe(...), it.layer(...).
+func (f *fileContext) namedChain(i int) bool {
+	tokens := f.tokens
+	start := i
+	for start >= 2 && (tokens[start-1].Value == "." || tokens[start-1].Value == "?.") &&
+		tokens[start-2].Type == TokenIdent {
+		start -= 2
+	}
+	if start == i {
+		return false
+	}
+	return knownTestNames[tokens[start].Value] || f.own.has(tokens[start].Value)
 }
 
 // layerGroup reports a curried group: layer(operand)('title', ...) or the same
@@ -492,8 +503,11 @@ func fitIsBound(tokens []Token, matcher tokenMatcher) bool {
 		if tok.Value != "fit" || tok.Type != TokenIdent || k == 0 {
 			continue
 		}
+		if declaresName(tokens, k-1) {
+			return true
+		}
 		switch tokens[k-1].Value {
-		case "const", "let", "var", "function", "class", "import", "as":
+		case "function", "class", "import", "as":
 			return true
 		case ".", "?.":
 			continue
@@ -517,7 +531,7 @@ func fitIsBound(tokens []Token, matcher tokenMatcher) bool {
 				if closeIdx != -1 && closeIdx+1 < len(tokens) {
 					next = tokens[closeIdx+1].Value
 				}
-				if prev == "import" || prev == "const" || prev == "let" || prev == "var" ||
+				if prev == "import" || declaresName(tokens, b-1) ||
 					(prev == "," && next == "from") || next == "from" {
 					return true
 				}
@@ -526,6 +540,28 @@ func fitIsBound(tokens []Token, matcher tokenMatcher) bool {
 		}
 	}
 	return false
+}
+
+// declaresName reports whether the token at i is const, let or var in front of
+// the name or pattern it declares. A `const` behind `as` asserts a type and
+// declares nothing.
+func declaresName(tokens []Token, i int) bool {
+	if i < 0 || i >= len(tokens) {
+		return false
+	}
+	switch tokens[i].Value {
+	case "const", "let", "var":
+	default:
+		return false
+	}
+	if i > 0 && tokens[i-1].Value == "as" {
+		return false
+	}
+	if i+1 >= len(tokens) {
+		return false
+	}
+	next := tokens[i+1]
+	return next.Type == TokenIdent || next.Value == "{" || next.Value == "["
 }
 
 // declaredLocally reports whether the file itself defines name as a function,
@@ -544,10 +580,9 @@ func declaredLocally(tokens []Token, name string, matcher tokenMatcher) bool {
 		switch tokens[k].Value {
 		case "function", "class":
 			return true
-		case "const", "let", "var":
-			if k+3 < len(tokens) && tokens[k+2].Value == "=" && isFunctionLiteralAt(tokens, k+3, len(tokens), matcher) {
-				return true
-			}
+		}
+		if declaresName(tokens, k) && k+3 < len(tokens) && tokens[k+2].Value == "=" && isFunctionLiteralAt(tokens, k+3, len(tokens), matcher) {
+			return true
 		}
 	}
 	return false
@@ -629,14 +664,15 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 		return nil, nil
 	}
 	matcher := newTokenMatcher(tokens)
+	imports := importedNames(tokens)
 	f := &fileContext{
 		src:     src,
 		path:    filePath,
 		tokens:  tokens,
 		matcher: matcher,
-		facts:   analyzeFile(src, matcher),
+		facts:   analyzeFile(src, matcher, imports),
 	}
-	calls := f.findTestCalls()
+	calls := f.findTestCalls(imports)
 	f.skipped = f.skippedCallRanges()
 
 	var units []parser.TestUnit
@@ -658,7 +694,7 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			titleIsLiteral := openIdx+1 < n && isTitleLiteral(tokens[openIdx+1])
 			if closeParen != -1 && ((closeParen+1 >= n || tokens[closeParen+1].Value != "{") || titleIsLiteral) {
 				titleIdx := openIdx + 1
-				titleOK := titleIdx < closeParen
+				titleOK := titleIdx < closeParen && !isFunctionLiteralAt(tokens, titleIdx, closeParen, f.matcher)
 				if tok.Value == "layer" {
 					// Without a text title and a callback the operand adds no name.
 					titleOK = titleOK && titleIsLiteral && titleCallShape(tokens, openIdx, closeParen, f.matcher)
@@ -682,6 +718,13 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 		}
 	}
 
+	// The rules read only a test body, so the checks the file imports are
+	// carried with every unit that has some.
+	if checks := strings.Join(f.facts.importedChecks, ","); checks != "" {
+		for i := range units {
+			units[i].Meta["imported_checks"] = checks
+		}
+	}
 	return units, nil
 }
 

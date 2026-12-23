@@ -59,9 +59,9 @@ type testCall struct {
 
 // findTestCalls collects the test declarations of a file in source order and
 // the own names it collected on the way.
-func (f *fileContext) findTestCalls() []testCall {
+func (f *fileContext) findTestCalls(imports []importedName) []testCall {
 	accepted := acceptCalls(f.knownNameCalls())
-	f.own = f.collectOwnNames(accepted)
+	f.own = f.collectOwnNames(imports, accepted)
 	// A test accepted above stays one; the own calls are the ones to weigh.
 	for i := range accepted {
 		accepted[i].droppable = false
@@ -291,18 +291,19 @@ func titleCallShape(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher)
 }
 
 // collectOwnNames gathers the names the file uses like it/test.
-func (f *fileContext) collectOwnNames(accepted []testCall) ownNameSet {
+func (f *fileContext) collectOwnNames(imports []importedName, accepted []testCall) ownNameSet {
 	own := ownNameSet{}
 	collectExtendedDeclarations(f.tokens, f.matcher, own)
 
 	importedLikeTest := map[string]bool{}
-	for _, imp := range importedNames(f.tokens) {
-		switch {
-		case imp.name == "test" || imp.name == "it":
+	for _, imp := range imports {
+		switch imp.name {
+		case "test", "it":
 			if imp.local != imp.name {
 				own.add(imp.local, true)
 			}
-		case imp.name == "*":
+		case "*":
+			// A namespace binds a module object, never a test.
 		default:
 			if endsLikeTestName(imp.name) || endsLikeTestName(imp.local) {
 				importedLikeTest[imp.local] = true
@@ -343,14 +344,14 @@ func (f *fileContext) collectProofNames(accepted []testCall, importedLikeTest ma
 		if i+1 >= len(tokens) {
 			continue
 		}
-		switch {
-		case tokens[i+1].Value == "(":
+		switch tokens[i+1].Value {
+		case "(":
 			if i+2 >= len(tokens) || !isTitleLiteral(tokens[i+2]) {
 				continue
 			}
-		case tokens[i+1].Value == "<":
+		case "<":
 			// Type arguments hide the argument list; parse will tell.
-		case tokens[i+1].Value == "." || tokens[i+1].Value == "?.":
+		case ".", "?.":
 			if i+2 >= len(tokens) {
 				continue
 			}
@@ -444,19 +445,19 @@ func fixturesFirstParam(tokens []Token, arg argRange) bool {
 }
 
 // expressionContinuations lists the tokens after which a line break does not
-// start a new statement.
+// start a new statement. A `>` at the end of a line is left out: there it closes
+// a type, as in `x as Record<string, unknown>`, and the next line starts afresh.
 var expressionContinuations = map[string]bool{
 	".": true, "?.": true, "=>": true, "(": true, "[": true, ",": true, ":": true,
 	"?": true, "=": true, "==": true, "===": true, "!=": true, "!==": true,
 	"+": true, "-": true, "*": true, "/": true, "%": true, "**": true,
 	"&&": true, "||": true, "??": true, "|": true, "&": true, "^": true,
-	"!": true, "~": true, "<": true, ">": true, "<=": true, ">=": true,
+	"!": true, "~": true, "<": true, "<=": true, ">=": true,
 	"instanceof": true, "in": true, "of": true, "as": true, "satisfies": true,
 	"return": true, "await": true, "yield": true, "new": true, "typeof": true,
 	"delete": true, "void": true, "throw": true, "case": true, "else": true,
-	"do": true, "const": true, "let": true, "var": true, "function": true,
-	"class": true, "import": true, "export": true, "default": true,
-	"extends": true,
+	"do": true, "function": true, "class": true, "import": true, "export": true,
+	"default": true, "extends": true,
 }
 
 // startsStatement reports whether the token at i begins a statement, with or
@@ -470,10 +471,9 @@ func startsStatement(tokens []Token, i int) bool {
 	switch prev.Value {
 	case ";", "{", "}", ")":
 		return true
-	case "const":
-		if i >= 2 && tokens[i-2].Value == "as" {
-			return true
-		}
+	case "const", "let", "var":
+		// A declaration begins a statement; `value as const` ends one.
+		return !declaresName(tokens, i-1)
 	}
 	if expressionContinuations[prev.Value] {
 		return false
@@ -486,9 +486,7 @@ func startsStatement(tokens []Token, i int) bool {
 func collectExtendedDeclarations(tokens []Token, matcher tokenMatcher, own ownNameSet) {
 	n := len(tokens)
 	for i := 0; i+1 < n; i++ {
-		switch tokens[i].Value {
-		case "const", "let", "var":
-		default:
+		if !declaresName(tokens, i) {
 			continue
 		}
 		nameTok := tokens[i+1]
