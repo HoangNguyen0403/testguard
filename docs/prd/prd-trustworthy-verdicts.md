@@ -48,6 +48,10 @@ The final review of the finished code (step R) found cases where a Blocker was s
 15. **Rare spellings of a skip mark are read as well:** `@[Test Disabled]` in Kotlin, `@unit.Skip('…')` in Dart, `['skip']: true` in TypeScript and `@Testing.Suite(.disabled())` in Swift.
 16. **A Swift parent that the file declares itself counts only if it leads to `XCTestCase`.** The name alone (`…Tests`) is enough only for parents from other files.
 
+After the owner's validation, a check on 34 further public projects (about 70,000 tests) found one more error of this branch:
+
+17. **Swift tests below `import struct …` disappeared.** The search for types took that line, or a closure parameter named `actor`, for a type declaration, and the next class lost its tests: 221 in swift-nio. Fixed. Apart from that, those projects lose no test they should have, and all 11 Blockers outside the test suites of Kotest and Vitest are really empty tests.
+
 The result for the eight projects stayed at 6 Blockers and 2,129 notes. OkHttp now counts 2,918 tests instead of 2,919, because `invalidHost` carries `@Disabled // This may fail in DNS lookup …`.
 
 ## Outcome And Guardrails
@@ -233,7 +237,7 @@ The rescan is run by hand and recorded in `docs/benchmarks/github-corpus.md`. It
 
 ## Status And Receipt
 
-- `feature_status`: built and checked on 2026-12-23, in 29 local commits on `demonic-falcon` up to `7389cae`. The independent review (step R) ended with "Ready" at that commit. The repository owner validated the pinned list on 2026-12-23. Push, merge and release are not approved.
+- `feature_status`: built and checked on 2026-12-23, in local commits on `demonic-falcon`. The independent review (step R) ended with "Ready" at `7389cae`; change 17 came after it. The repository owner validated the pinned list on 2026-12-23. Push, merge and release are not approved.
 - `product-management/product-requirements` is not installed in this repository; this plan follows the workflow template instead.
 
 ## Next Workflow
