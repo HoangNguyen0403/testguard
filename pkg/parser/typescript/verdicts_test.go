@@ -335,20 +335,26 @@ func TestLocateTests_UnicodeSource(t *testing.T) {
 }
 func TestLocateTests_SkipOptionOverrides(t *testing.T) {
 	tests := []struct {
-		name string
-		src  string
-		want bool
+		name      string
+		src       string
+		want      bool
+		wantEmpty bool
 	}{
-		{"test nested spread override", `it('a', { skip: true, ...{ skip: false } }, () => { render() })`, false},
-		{"test unknown spread override", `it('a', { skip: true, ...opts }, () => { render() })`, false},
-		{"test later duplicate override", `it('a', { skip: true, skip: false }, () => { render() })`, false},
-		{"test spread before skip", `it('a', { ...opts, skip: true }, () => { render() })`, true},
-		{"test separate todo", `it('a', { skip: false, todo: true }, () => { render() })`, true},
-		{"describe nested spread override", `describe('g', { skip: true, ...{ skip: false } }, () => { it('a', () => { render() }) })`, false},
-		{"describe unknown spread override", `describe('g', { skip: true, ...opts }, () => { it('a', () => { render() }) })`, false},
-		{"describe later duplicate override", `describe('g', { skip: true, skip: false }, () => { it('a', () => { render() }) })`, false},
-		{"describe spread before skip", `describe('g', { ...opts, skip: true }, () => { it('a', () => { render() }) })`, true},
-		{"describe separate todo", `describe('g', { skip: false, todo: true }, () => { it('a', () => { render() }) })`, true},
+		{"test nested spread override", `it('a', { skip: true, ...{ skip: false } }, () => { render() })`, false, false},
+		{"test unknown spread override", `it('a', { skip: true, ...opts }, () => { render() })`, false, false},
+		{"test later duplicate override", `it('a', { skip: true, skip: false }, () => { render() })`, false, false},
+		{"test spread before skip", `it('a', { ...opts, skip: true }, () => { render() })`, true, false},
+		{"test separate todo", `it('a', { skip: false, todo: true }, () => { render() })`, true, false},
+		{"describe nested spread override", `describe('g', { skip: true, ...{ skip: false } }, () => { it('a', () => { render() }) })`, false, false},
+		{"describe unknown spread override", `describe('g', { skip: true, ...opts }, () => { it('a', () => { render() }) })`, false, false},
+		{"describe later duplicate override", `describe('g', { skip: true, skip: false }, () => { it('a', () => { render() }) })`, false, false},
+		{"describe spread before skip", `describe('g', { ...opts, skip: true }, () => { it('a', () => { render() }) })`, true, false},
+		{"describe separate todo", `describe('g', { skip: false, todo: true }, () => { it('a', () => { render() }) })`, true, false},
+		{"test computed skip true", `it('a', { ['skip']: true }, () => {})`, true, true},
+		{"describe computed skip string", `describe('g', { ['skip']: 'later' }, () => { it('a', () => {}) })`, true, true},
+		{"test computed skip false overrides", `it('a', { skip: true, ['skip']: false }, () => { render() })`, false, false},
+		{"test dynamic computed key resets", `it('a', { skip: true, [key]: false }, () => { render() })`, false, false},
+		{"test computed other key does not skip", `it('a', { ['other']: true }, () => {})`, false, true},
 	}
 
 	for _, tt := range tests {
@@ -356,6 +362,9 @@ func TestLocateTests_SkipOptionOverrides(t *testing.T) {
 			unit := findUnit(t, locateTestSource(t, "case.test.ts", tt.src), "a")
 			if unit.NeverRuns != tt.want {
 				t.Fatalf("NeverRuns = %v, want %v", unit.NeverRuns, tt.want)
+			}
+			if unit.EmptyBody != tt.wantEmpty {
+				t.Fatalf("EmptyBody = %v, want %v", unit.EmptyBody, tt.wantEmpty)
 			}
 		})
 	}

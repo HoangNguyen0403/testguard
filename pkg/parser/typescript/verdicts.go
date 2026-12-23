@@ -312,7 +312,7 @@ func objectSkips(tokens []Token, start, end int, matcher tokenMatcher) bool {
 	return skip || todo
 }
 
-// applySkipProperty returns both option states after one property; a spread may change anything, so it clears both.
+// applySkipProperty returns both option states after one property; spreads and unknown computed keys clear both.
 func applySkipProperty(tokens []Token, start, end int, skip, todo bool) (bool, bool) {
 	if start >= end {
 		return skip, todo
@@ -321,11 +321,18 @@ func applySkipProperty(tokens []Token, start, end int, skip, todo bool) (bool, b
 		(tokens[start].Value == "." && start+2 < end && tokens[start+1].Value == "." && tokens[start+2].Value == ".") {
 		return false, false
 	}
-	key := skipOptionKey(tokens[start])
+	keyIndex, colonIndex, valueIndex := start, start+1, start+2
+	if tokens[start].Value == "[" {
+		if start+2 >= end || tokens[start+1].Type != TokenString || tokens[start+2].Value != "]" {
+			return false, false
+		}
+		keyIndex, colonIndex, valueIndex = start+1, start+3, start+4
+	}
+	key := skipOptionKey(tokens[keyIndex])
 	if key == "" {
 		return skip, todo
 	}
-	value := start+3 == end && tokens[start+1].Value == ":" && marksSkippedValue(tokens[start+2])
+	value := valueIndex+1 == end && colonIndex < end && tokens[colonIndex].Value == ":" && marksSkippedValue(tokens[valueIndex])
 	if key == "skip" {
 		skip = value
 	} else {
