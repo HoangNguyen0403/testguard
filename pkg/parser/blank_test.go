@@ -75,6 +75,30 @@ func TestMask(t *testing.T) {
 	}
 }
 
+func TestMaskKeepsBothQuotesOfAMultilineLiteralOnItsFirstLine(t *testing.T) {
+	src := "val s = \"\"\"\n    text\n\"\"\" }\nval after = 1"
+	skip := func(i int) int {
+		if strings.HasPrefix(src[i:], `"""`) {
+			end := strings.Index(src[i+3:], `"""`)
+			if end < 0 {
+				return len(src)
+			}
+			return i + 3 + end + 3
+		}
+		return i
+	}
+
+	got := parser.Mask(src, skip)
+
+	if len(got) != len(src) {
+		t.Fatalf("Mask changed the length: got %d bytes, want %d", len(got), len(src))
+	}
+	want := "val s = \" \"\n        \n    }\nval after = 1"
+	if got != want {
+		t.Fatalf("Mask(%q) = %q, want %q", src, got, want)
+	}
+}
+
 func TestMaskKeepsNewlinesInsideSpans(t *testing.T) {
 	src := "x\n/* a\nb */\ny"
 	skip := func(i int) int {

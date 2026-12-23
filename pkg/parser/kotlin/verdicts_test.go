@@ -375,6 +375,32 @@ class A { @Test fun a() {} }`,
 			testName: "a",
 			want:     true,
 		},
+		{
+			name: "disabled class with a multi-line literal in a member",
+			src: `@Disabled
+class CaseTest {
+    val a = run { """
+        text
+    """ }
+    @Test fun inside() {}
+}`,
+			testName: "inside",
+			want:     true,
+		},
+		{
+			name: "disabled class with a multi-line check as the last statement",
+			src: `@Disabled
+class CaseTest {
+    @Test
+    fun earlier() {
+        check("""
+            text
+        """) }
+    @Test fun inside() {}
+}`,
+			testName: "inside",
+			want:     true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -452,6 +478,13 @@ func TestKotlinAdapter_FunctionAnnotationComments(t *testing.T) {
 			name:           "k9 KDoc text is not an annotation",
 			src:            "/** A KDoc block with \"@Ignore\" in its text. */\n@Test fun k9() {}",
 			testName:       "k9",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:           "multiline DisplayName before Test",
+			src:            "@DisplayName(\"\"\"\na name\n\"\"\") @Test fun named() {}",
+			testName:       "named",
 			wantDiscovered: true,
 			wantEmpty:      true,
 		},

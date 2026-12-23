@@ -211,6 +211,65 @@ final class OneLineTests: XCTestCase { let fixture = [1].map { $0 }; func testOn
 	}
 }
 
+func TestSwiftAdapter_MultilineDisabledReason(t *testing.T) {
+	// A directly disabled test is dropped from the units; a test whose suite is
+	// disabled stays and is marked as never running.
+	cases := []struct {
+		name          string
+		src           string
+		testName      string
+		wantFound     bool
+		wantNeverRuns bool
+	}{
+		{
+			name: "disabled test with a reason over several lines",
+			src: `import Testing
+
+@Test(.disabled("""
+    why
+    """)) func off() {}
+`,
+			testName: "off",
+		},
+		{
+			name: "disabled suite with a reason over several lines",
+			src: `import Testing
+
+@Suite(.disabled("""
+    why
+    """)) struct Off {
+    @Test func inside() {}
+}
+`,
+			testName:      "inside",
+			wantFound:     true,
+			wantNeverRuns: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := swift.NewAdapter().LocateTests([]byte(tc.src), "MultilineDisabled.swift")
+			if err != nil {
+				t.Fatalf("LocateTests error: %v", err)
+			}
+			for _, u := range units {
+				if u.Name == tc.testName {
+					if !tc.wantFound {
+						t.Fatalf("%q is disabled and must not be reported; got %+v", tc.testName, swiftNames(units))
+					}
+					if u.NeverRuns != tc.wantNeverRuns {
+						t.Errorf("NeverRuns = %v, want %v", u.NeverRuns, tc.wantNeverRuns)
+					}
+					return
+				}
+			}
+			if tc.wantFound {
+				t.Fatalf("%q was not discovered; got %+v", tc.testName, swiftNames(units))
+			}
+		})
+	}
+}
+
 // Only `@Test` and Swift Testing's module-qualified `@Testing.Test` mark a
 // declaration as a test; another module's `@Custom.Test` does not.
 func TestSwiftAdapter_QualifiedTestAttributeRecognition(t *testing.T) {
