@@ -66,6 +66,7 @@ func runScope(t *testing.T, diff, allowEmpty bool, targets ...string) *engine.Re
 }
 
 // scopeRelativePath mirrors the cwd-relative slash form used in scope.excluded.
+// Paths on another Windows drive stay absolute, as in the engine's normalization.
 func scopeRelativePath(t *testing.T, path string) string {
 	t.Helper()
 	cwd, err := os.Getwd()
@@ -74,7 +75,7 @@ func scopeRelativePath(t *testing.T, path string) string {
 	}
 	rel, err := filepath.Rel(cwd, path)
 	if err != nil {
-		t.Fatalf("unable to express %s relative to cwd: %v", path, err)
+		return filepath.ToSlash(path)
 	}
 	return filepath.ToSlash(rel)
 }
