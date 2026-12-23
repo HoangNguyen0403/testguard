@@ -40,7 +40,7 @@ func maskTokens(src string, tokens []Token) string {
 // literal, a regular expression, or a whole JSX tag with its attributes.
 func masksToken(tok Token) bool {
 	switch tok.Type {
-	case TokenString, TokenTemplate, TokenRegex, TokenComment:
+	case TokenString, TokenTemplate, TokenRegex:
 		return true
 	}
 	return tok.Type == TokenPunct && len(tok.Value) > 2 &&

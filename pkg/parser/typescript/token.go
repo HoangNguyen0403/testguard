@@ -19,7 +19,6 @@ const (
 	TokenNumber
 	TokenRegex
 	TokenPunct
-	TokenComment
 )
 
 // Token represents a lexical token with its position and raw content.
@@ -30,9 +29,14 @@ type Token struct {
 	Line   int
 }
 
+// jsxElement is an open JSX element. tagOpen reports that its opening tag is
+// still being read, in which case tagOffset and tagLine locate the `<` so the
+// whole tag becomes one punctuation token when it ends.
 type jsxElement struct {
-	name      string
 	exprDepth int
+	tagOpen   bool
+	tagOffset int
+	tagLine   int
 }
 
 // Lexer scans JavaScript and TypeScript source text into tokens.
@@ -43,9 +47,12 @@ type Lexer struct {
 	line         int
 	enableJSX    bool
 	jsxStack     []jsxElement
-	inJSXTag     bool
+	openTags     int
 	jsxExprDepth int
 	scanErr      error
+	// closingTags holds, per element name, the offset of its last closing tag.
+	// It is built once, when a `<Name>(` candidate first needs it.
+	closingTags map[string]int
 }
 
 // delimiterPairs maps an opening bracket to the bracket that closes it.
@@ -120,21 +127,57 @@ func isDigit(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-// Tokenize processes the entire source and returns all non-comment tokens.
-func (l *Lexer) Tokenize() []Token {
-	return l.TokenizeAll(false)
+// appendToken reports tok unless an opening tag is still being read: everything
+// inside a tag belongs to that tag's single punctuation token. The previous
+// token is tracked either way, because an expression inside a tag still needs
+// it to tell a regular expression from a division.
+func (l *Lexer) appendToken(tokens *[]Token, prevToken *string, tok Token, prev string) {
+	if l.openTags == 0 {
+		*tokens = append(*tokens, tok)
+	}
+	*prevToken = prev
 }
 
-// TokenizeAll processes the entire source, optionally including comments.
-func (l *Lexer) TokenizeAll(includeComments bool) []Token {
+// inJSXTag reports whether the innermost element's opening tag is being read.
+func (l *Lexer) inJSXTag() bool {
+	if len(l.jsxStack) == 0 {
+		return false
+	}
+	top := l.jsxStack[len(l.jsxStack)-1]
+	return top.tagOpen && l.jsxExprDepth == top.exprDepth
+}
+
+// inJSXText reports whether the innermost element's tag is complete, so its
+// children are being read.
+func (l *Lexer) inJSXText() bool {
+	if len(l.jsxStack) == 0 {
+		return false
+	}
+	top := l.jsxStack[len(l.jsxStack)-1]
+	return !top.tagOpen && l.jsxExprDepth == top.exprDepth
+}
+
+// Tokenize processes the entire source and returns all non-comment tokens.
+func (l *Lexer) Tokenize() []Token {
 	var tokens []Token
 	var delims []string
 	l.scanErr = nil
 	prevToken := ""
 
 	for l.pos < l.n {
-		// 1. In JSX Children text mode (between opening tag and closing tag or child element/expression)
-		if l.enableJSX && !l.inJSXTag && len(l.jsxStack) > 0 && l.jsxExprDepth == l.jsxStack[len(l.jsxStack)-1].exprDepth {
+		// 1. An opening tag is read here, on the main loop: its attributes and
+		// expressions may hold anything the language allows, so a scanner of
+		// its own could not know where the tag ends. A `{` is left for the
+		// shared code below, so the expression is read with every rule.
+		if l.enableJSX && l.inJSXTag() {
+			if l.src[l.pos] != '{' {
+				l.scanJSXTag(&tokens, &prevToken)
+				continue
+			}
+		}
+
+		// 2. In JSX Children text mode (between opening tag and closing tag or child element/expression)
+		if l.enableJSX && l.inJSXText() {
 			c := l.src[l.pos]
 			if c != '<' && c != '{' {
 				for l.pos < l.n && l.src[l.pos] != '<' && l.src[l.pos] != '{' {
@@ -166,26 +209,15 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 
 		// Single-line comment: // ...
 		if c == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '/' {
-			start := l.pos
-			startLine := l.line
 			l.pos += 2
 			for l.pos < l.n && !isLineCommentBreak(l.src, l.pos) {
 				l.pos++
-			}
-			if includeComments {
-				tokens = append(tokens, Token{
-					Type:   TokenComment,
-					Value:  l.src[start:l.pos],
-					Offset: start,
-					Line:   startLine,
-				})
 			}
 			continue
 		}
 
 		// Block comment: /* ... */
 		if c == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '*' {
-			start := l.pos
 			startLine := l.line
 			l.pos += 2
 			closed := false
@@ -205,14 +237,6 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				l.pos = l.n
 				l.fail(startLine, "unterminated block comment")
 			}
-			if includeComments {
-				tokens = append(tokens, Token{
-					Type:   TokenComment,
-					Value:  l.src[start:l.pos],
-					Offset: start,
-					Line:   startLine,
-				})
-			}
 			continue
 		}
 
@@ -228,8 +252,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 					Offset: start,
 					Line:   startLine,
 				}
-				tokens = append(tokens, tok)
-				prevToken = tok.Value
+				l.appendToken(&tokens, &prevToken, tok, tok.Value)
 				continue
 			}
 			// Fallback: the slash is punctuation, not the start of a regex
@@ -251,8 +274,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			tokens = append(tokens, tok)
-			prevToken = tok.Value
+			l.appendToken(&tokens, &prevToken, tok, tok.Value)
 			continue
 		}
 
@@ -271,8 +293,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			tokens = append(tokens, tok)
-			prevToken = tok.Value
+			l.appendToken(&tokens, &prevToken, tok, tok.Value)
 			continue
 		}
 
@@ -289,8 +310,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			tokens = append(tokens, tok)
-			prevToken = tok.Value
+			l.appendToken(&tokens, &prevToken, tok, tok.Value)
 			continue
 		}
 
@@ -308,15 +328,14 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			tokens = append(tokens, tok)
-			prevToken = val
+			l.appendToken(&tokens, &prevToken, tok, val)
 			continue
 		}
 
 		// JSX constructs when enabled
 		if c == '<' && l.enableJSX {
-			// Closing tag: </Tag> or </>
-			if len(l.jsxStack) > 0 && l.pos+1 < l.n && l.src[l.pos+1] == '/' {
+			// Closing tag: </Tag> or </>, only in the text of an element
+			if l.inJSXText() && l.pos+1 < l.n && l.src[l.pos+1] == '/' {
 				start := l.pos
 				startLine := l.line
 				l.pos += 2
@@ -329,147 +348,32 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				if l.pos < l.n && l.src[l.pos] == '>' {
 					l.pos++
 				}
-				if len(l.jsxStack) > 0 {
-					l.jsxStack = l.jsxStack[:len(l.jsxStack)-1]
-				}
-				l.inJSXTag = false
+				l.jsxStack = l.jsxStack[:len(l.jsxStack)-1]
 				tok := Token{
 					Type:   TokenPunct,
 					Value:  l.src[start:l.pos],
 					Offset: start,
 					Line:   startLine,
 				}
-				tokens = append(tokens, tok)
-				prevToken = ">"
+				l.appendToken(&tokens, &prevToken, tok, ">")
 				continue
 			}
 
-			// Fragment opener: <>
-			if (len(l.jsxStack) > 0 || isExpressionStarterToken(prevToken)) && l.pos+1 < l.n && l.src[l.pos+1] == '>' {
-				start := l.pos
-				startLine := l.line
-				l.pos += 2
-				l.jsxStack = append(l.jsxStack, jsxElement{name: "", exprDepth: l.jsxExprDepth})
-				l.inJSXTag = false
-				tok := Token{
-					Type:   TokenPunct,
-					Value:  "<>",
-					Offset: start,
-					Line:   startLine,
+			// Fragment opener <> or opening tag <Tag .../>
+			if l.isJSXTagStart(prevToken) {
+				el := jsxElement{
+					exprDepth: l.jsxExprDepth,
+					tagOpen:   true,
+					tagOffset: l.pos,
+					tagLine:   l.line,
 				}
-				tokens = append(tokens, tok)
-				prevToken = ">"
-				continue
-			}
-
-			// Opening tag: <Tag ...> or <Tag ... />
-			if (len(l.jsxStack) > 0 || isExpressionStarterToken(prevToken)) && l.pos+1 < l.n && isIdentStart(l.src[l.pos+1]) && !isArrowGeneric(l.src, l.pos) {
-				start := l.pos
-				startLine := l.line
-				l.pos++ // skip '<'
-				tagStart := l.pos
-				for l.pos < l.n && (isIdentPart(l.src[l.pos]) || l.src[l.pos] == '.' || l.src[l.pos] == '-') {
-					l.pos++
+				l.pos++                  // skip '<'
+				if l.src[l.pos] != '>' { // a fragment has no name or type arguments
+					l.pos = jsxNameEnd(l.src, l.pos)
+					l.skipJSXTypeArguments()
 				}
-				tagName := l.src[tagStart:l.pos]
-				l.skipJSXTypeArguments()
-
-				// Scan inside the tag attributes until '>' or '/>'
-				isSelfClosing := false
-				for l.pos < l.n {
-					tc := l.src[l.pos]
-					if tc == ' ' || tc == '\t' || tc == '\r' {
-						l.pos++
-						continue
-					}
-					if tc == '\n' {
-						l.line++
-						l.pos++
-						continue
-					}
-					if tc == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '>' {
-						isSelfClosing = true
-						l.pos += 2
-						break
-					}
-					if tc == '>' {
-						l.pos++
-						break
-					}
-					// String attributes
-					if tc == '\'' || tc == '"' {
-						q := tc
-						l.pos++
-						for l.pos < l.n {
-							if l.src[l.pos] == '\\' {
-								l.pos += 2
-								continue
-							}
-							if l.src[l.pos] == q {
-								l.pos++
-								break
-							}
-							if l.src[l.pos] == '\n' {
-								l.line++
-							}
-							l.pos++
-						}
-						continue
-					}
-					// Expression attributes: { ... }
-					if tc == '{' {
-						bDepth := 1
-						l.pos++
-						for l.pos < l.n && bDepth > 0 {
-							nc := l.src[l.pos]
-							if nc == '\n' {
-								l.line++
-							}
-							if nc == '{' {
-								bDepth++
-							} else if nc == '}' {
-								bDepth--
-							} else if nc == '\'' || nc == '"' || nc == '`' {
-								q := nc
-								l.pos++
-								for l.pos < l.n {
-									if l.src[l.pos] == '\\' {
-										l.pos += 2
-										continue
-									}
-									if l.src[l.pos] == q {
-										l.pos++
-										break
-									}
-									if l.src[l.pos] == '\n' {
-										if q == '`' {
-											l.line++
-										} else {
-											break
-										}
-									}
-									l.pos++
-								}
-								continue
-							}
-							l.pos++
-						}
-						continue
-					}
-					l.pos++
-				}
-
-				if !isSelfClosing {
-					l.jsxStack = append(l.jsxStack, jsxElement{name: tagName, exprDepth: l.jsxExprDepth})
-				}
-				tok := Token{
-					Type:   TokenPunct,
-					Value:  l.src[start:l.pos],
-					Offset: start,
-					Line:   startLine,
-				}
-				tokens = append(tokens, tok)
-				prevToken = ">"
+				l.openTags++
+				l.jsxStack = append(l.jsxStack, el)
 				continue
 			}
 		}
@@ -489,8 +393,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			tokens = append(tokens, tok)
-			prevToken = "{"
+			l.appendToken(&tokens, &prevToken, tok, "{")
 			continue
 		}
 		if c == '}' {
@@ -507,8 +410,7 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			tokens = append(tokens, tok)
-			prevToken = "}"
+			l.appendToken(&tokens, &prevToken, tok, "}")
 			continue
 		}
 
@@ -524,10 +426,17 @@ func (l *Lexer) TokenizeAll(includeComments bool) []Token {
 			Line:   startLine,
 		}
 		l.trackDelimiter(&delims, tok.Value, startLine)
-		tokens = append(tokens, tok)
-		prevToken = tok.Value
+		l.appendToken(&tokens, &prevToken, tok, tok.Value)
 	}
 
+	if l.scanErr == nil && l.openTags > 0 {
+		for i := len(l.jsxStack) - 1; i >= 0; i-- {
+			if l.jsxStack[i].tagOpen {
+				l.fail(l.jsxStack[i].tagLine, "unterminated JSX tag")
+				break
+			}
+		}
+	}
 	if l.scanErr == nil && len(delims) > 0 {
 		l.fail(l.line, fmt.Sprintf("unclosed %q", delims[len(delims)-1]))
 	}
@@ -798,6 +707,167 @@ func isArrowGeneric(src string, pos int) bool {
 		}
 	}
 	return false
+}
+
+// scanJSXTag reads one step inside an opening tag, where nothing is JavaScript
+// until `{`: white space, names, `=` and every other byte are skipped. JSX
+// strings know no escapes, so `path="C:\"` ends at its closing quote. The end
+// of the tag is reported as one punctuation token.
+func (l *Lexer) scanJSXTag(tokens *[]Token, prevToken *string) {
+	switch c := l.src[l.pos]; {
+	case c == ' ' || c == '\t' || c == '\r':
+		l.pos++
+	case c == '\n':
+		l.line++
+		l.pos++
+	case c == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '/':
+		l.pos += 2
+		for l.pos < l.n && !isLineCommentBreak(l.src, l.pos) {
+			l.pos++
+		}
+	case c == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '*':
+		l.pos += 2
+		closed := false
+		for l.pos+1 < l.n {
+			if l.src[l.pos] == '*' && l.src[l.pos+1] == '/' {
+				closed = true
+				break
+			}
+			if l.src[l.pos] == '\n' {
+				l.line++
+			}
+			l.pos++
+		}
+		if closed {
+			l.pos += 2
+		} else {
+			l.pos = l.n // the end of the source reports the tag as unterminated
+		}
+	case c == '"' || c == '\'':
+		quote := c
+		l.pos++
+		for l.pos < l.n {
+			if l.src[l.pos] == quote {
+				l.pos++
+				break
+			}
+			if l.src[l.pos] == '\n' {
+				l.line++
+			}
+			l.pos++
+		}
+	case c == '/' && l.pos+1 < l.n && l.src[l.pos+1] == '>':
+		l.pos += 2
+		l.finishJSXTag(tokens, prevToken, true)
+	case c == '>':
+		l.pos++
+		l.finishJSXTag(tokens, prevToken, false)
+	default:
+		l.pos++
+	}
+}
+
+// finishJSXTag reports the opening tag that just ended, then removes it: a
+// self-closing element leaves the stack, while `>` only completes the tag so
+// the element's text follows. The whole tag is one punctuation token; a tag
+// nested inside another tag's expression stays inside that token.
+func (l *Lexer) finishJSXTag(tokens *[]Token, prevToken *string, selfClosing bool) {
+	el := l.jsxStack[len(l.jsxStack)-1]
+	if selfClosing {
+		l.jsxStack = l.jsxStack[:len(l.jsxStack)-1]
+	} else {
+		l.jsxStack[len(l.jsxStack)-1].tagOpen = false
+	}
+	l.openTags--
+	tok := Token{
+		Type:   TokenPunct,
+		Value:  l.src[el.tagOffset:l.pos],
+		Offset: el.tagOffset,
+		Line:   el.tagLine,
+	}
+	l.appendToken(tokens, prevToken, tok, ">")
+}
+
+// isJSXTagStart reports whether the `<` at pos opens a fragment or an element.
+// In the text of an element it always does; anywhere else, including inside an
+// element's `{...}`, only behind an expression starter, so a type such as
+// `React.ReactElement<any>` stays code. Type parameters behind an expression
+// starter look like `<T>(value: T) => T`; the closing tag a real element has
+// tells them apart.
+func (l *Lexer) isJSXTagStart(prevToken string) bool {
+	if l.pos+1 >= l.n {
+		return false
+	}
+	text := l.inJSXText()
+	if !text && !isExpressionStarterToken(prevToken) {
+		return false
+	}
+	next := l.src[l.pos+1]
+	if next == '>' {
+		return true
+	}
+	if !isIdentStart(next) {
+		return false
+	}
+	if text {
+		return true
+	}
+	if isArrowGeneric(l.src, l.pos) {
+		return false
+	}
+	end := jsxNameEnd(l.src, l.pos+1)
+	name := l.src[l.pos+1 : end]
+	after := afterSpace(l.src, end)
+	if name == "const" && after < l.n && isIdentStart(l.src[after]) {
+		return false
+	}
+	// `<Name>` closes its own name, so the call of a generic type parameter
+	// starts behind that `>`.
+	if after < l.n && l.src[after] == '>' {
+		after = afterSpace(l.src, after+1)
+	}
+	if after < l.n && l.src[after] == '(' {
+		return l.jsxClosingTags()[name] > l.pos
+	}
+	return true
+}
+
+// jsxNameEnd returns the offset just past the element name starting at pos.
+func jsxNameEnd(src string, pos int) int {
+	for pos < len(src) && (isIdentPart(src[pos]) || src[pos] == '.' || src[pos] == '-') {
+		pos++
+	}
+	return pos
+}
+
+// afterSpace returns the offset of the first byte at or after pos that is not
+// ASCII white space.
+func afterSpace(src string, pos int) int {
+	for pos < len(src) && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n') {
+		pos++
+	}
+	return pos
+}
+
+// jsxClosingTags maps each element name to the offset of the last closing tag
+// of that name in the source. It is built once, on first use: searching the
+// rest of the file for every `<Name>(` candidate would be quadratic.
+func (l *Lexer) jsxClosingTags() map[string]int {
+	if l.closingTags != nil {
+		return l.closingTags
+	}
+	l.closingTags = make(map[string]int)
+	for i := 0; i+2 < l.n; i++ {
+		if l.src[i] != '<' || l.src[i+1] != '/' {
+			continue
+		}
+		end := jsxNameEnd(l.src, i+2)
+		if end == i+2 {
+			continue
+		}
+		l.closingTags[l.src[i+2:end]] = i
+	}
+	return l.closingTags
 }
 
 // skipJSXTypeArguments consumes a balanced type-argument list that follows a JSX
