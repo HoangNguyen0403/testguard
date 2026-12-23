@@ -298,13 +298,13 @@ absences below are deliberate, reviewed misses rather than guarantees.
     and the name speaks of a test: it contains `Test`, starts with the word `test`, `it`, `spec` or `e2e`, or
     ends in `It`, `Spec` or `E2e`. A helper such as `mockEndpoint('…', ({ query }) => …)` is no test.
 
-  A call looks like a test when it starts a statement outside of hooks and of every other test, and has a text
-  title and a function literal. Behind each of these names, a word TestGuard does not know
-  (`it.effect('…', fn)`, `test.prop([…])('…', fn)`) declares a test when the title is text and a function
+  A call looks like a test when it starts a statement outside of hooks and of every other test, skipped ones
+  included, and has a text title and a function literal. Behind each of these names, a word TestGuard does not
+  know (`it.effect('…', fn)`, `test.prop([…])('…', fn)`) declares a test when the title is text and a function
   literal follows, directly or inside one call (`it.effect('…', Effect.fnUntraced(function* () { … }))`). A call
   that holds tests itself is a group, not a test. An empty test gets a Blocker only when its name is known,
-  imported as `test`/`it`, made with `mergeTests`, or made with `.extend` from a name that is a test or speaks
-  of one; all other empty tests get a note.
+  imported as `test`/`it`, made with `mergeTests`, or made with `.extend` from one of these; all other empty
+  tests get a note.
   Not discovered: own functions around a test that take no fixtures (`gapTest('…', () => …)`), names that
   start with `describe`, and names the file only calls with a title from a variable. `GUARD-UNIV-FOCUS` and
   `GUARD-UNIV-SKIP` read `.only` and `.skip` right behind the known names only, so `postgresTest.only(…)` and

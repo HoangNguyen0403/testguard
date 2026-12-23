@@ -54,6 +54,11 @@ func TestPropertyTests(t *testing.T) {
 			src:  "it.effect('x', () => run())",
 			want: 0,
 		},
+		{
+			name: "function inside a call",
+			src:  "it.effect.prop('p', [S], Effect.fn(function* ([a]) { return a > 0 }))",
+			want: 1,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

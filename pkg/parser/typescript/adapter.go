@@ -785,7 +785,7 @@ func (f *fileContext) testUnit(call testCall, scopeStack []scopeEntry) parser.Te
 	if call.property && len(assertionStrings) == 0 {
 		// A property test's check is the value its function returns, so the
 		// function itself is the check.
-		if callback, ok := findCallback(tokens, args, matcher); ok && returnsValue(tokens, callback, matcher) {
+		if callback, ok := functionArgument(tokens, args, matcher); ok && returnsValue(tokens, callback, matcher) {
 			last := tokens[callback.end-1]
 			assertionStrings = append(assertionStrings, strings.TrimSpace(src[tokens[callback.start].Offset:last.Offset+len(last.Value)]))
 		}

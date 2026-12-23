@@ -90,6 +90,9 @@ func callbackBodyStart(tokens []Token, arg argRange, matcher tokenMatcher) (int,
 	}
 	if tokens[start].Value == "function" {
 		i := start + 1
+		if i < arg.end && tokens[i].Value == "*" {
+			i++
+		}
 		if i < arg.end && tokens[i].Type == TokenIdent {
 			i++
 		}

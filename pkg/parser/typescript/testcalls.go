@@ -10,21 +10,28 @@ import (
 // knownTestNames are the callable names a test runner exports itself.
 var knownTestNames = map[string]bool{"it": true, "test": true, "fit": true, "specify": true}
 
-// neverOwnNames lists the names that are never collected as own names: the
-// runner's own names and the group, hook and step names around them.
+// neverOwnNames lists the runner's own names and the hook and step names around
+// them. They are never collected as own names, and nothing inside such a call
+// declares a test.
 var neverOwnNames = map[string]bool{
 	"it": true, "test": true, "fit": true, "specify": true,
-	"xit": true, "xtest": true, "xspecify": true,
-	"bench": true, "suite": true, "context": true,
-	"xdescribe": true, "fdescribe": true, "xcontext": true, "fcontext": true,
-	"before": true, "after": true, "beforeEach": true, "afterEach": true,
-	"beforeAll": true, "afterAll": true, "step": true,
-}
-
-// hookNames lists the hooks: what runs in one declares no test.
-var hookNames = map[string]bool{
+	"xit": true, "xtest": true, "xspecify": true, "bench": true, "step": true,
 	"before": true, "after": true, "beforeEach": true, "afterEach": true,
 	"beforeAll": true, "afterAll": true,
+}
+
+// opensGroup reports whether a call of the name opens a group, where tests
+// stand: a group name alone or behind a test name, or any name starting with
+// describe.
+func opensGroup(name string) bool {
+	return groupNames[name] || strings.HasPrefix(name, "describe")
+}
+
+// groupNames lists the names whose call opens a group.
+var groupNames = map[string]bool{
+	"describe": true, "xdescribe": true, "fdescribe": true,
+	"context": true, "xcontext": true, "fcontext": true,
+	"suite": true, "group": true, "layer": true,
 }
 
 // ownNameSet maps a local name the file uses like it/test to whether the file
@@ -33,7 +40,7 @@ var hookNames = map[string]bool{
 type ownNameSet map[string]bool
 
 func (s ownNameSet) add(name string, shown bool) {
-	if neverOwnNames[name] || strings.HasPrefix(name, "describe") {
+	if neverOwnNames[name] || opensGroup(name) {
 		return
 	}
 	if cur, ok := s[name]; ok && cur {
@@ -273,7 +280,7 @@ func parseTestCall(tokens []Token, nameIdx int, own bool, matcher tokenMatcher) 
 			return call, false
 		}
 		args := argumentsAfterTitle(tokens, matcher, call.openIdx, call.closeIdx, call.commaIdx)
-		if !holdsFunction(tokens, args, matcher) {
+		if _, ok := functionArgument(tokens, args, matcher); !ok {
 			return call, false
 		}
 	}
@@ -291,15 +298,17 @@ func titleCallShape(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher)
 	if len(commas) == 0 || commas[0]+1 >= closeIdx {
 		return false
 	}
-	return holdsFunction(tokens, argumentsAfterTitle(tokens, matcher, openIdx, closeIdx, commas[0]), matcher)
+	_, ok := functionArgument(tokens, argumentsAfterTitle(tokens, matcher, openIdx, closeIdx, commas[0]), matcher)
+	return ok
 }
 
-// holdsFunction reports whether an argument is a function literal, or a call
-// whose first argument is one, as in Effect.fnUntraced(function* () { ... }).
-func holdsFunction(tokens []Token, args []argRange, matcher tokenMatcher) bool {
+// functionArgument returns the function literal among the arguments: an argument
+// itself, or the first argument of a call, as in
+// Effect.fnUntraced(function* () { ... }).
+func functionArgument(tokens []Token, args []argRange, matcher tokenMatcher) (argRange, bool) {
 	for _, arg := range args {
 		if isFunctionLiteralAt(tokens, arg.start, arg.end, matcher) {
-			return true
+			return arg, true
 		}
 		if tokens[arg.start].Type != TokenIdent {
 			continue
@@ -310,7 +319,7 @@ func holdsFunction(tokens []Token, args []argRange, matcher tokenMatcher) bool {
 			}
 			closeIdx := matcher.closing(k)
 			if closeIdx == arg.end-1 && isFunctionLiteralAt(tokens, k+1, closeIdx, matcher) {
-				return true
+				return argRange{start: k + 1, end: closeIdx}, true
 			}
 			if closeIdx == -1 {
 				break
@@ -318,7 +327,7 @@ func holdsFunction(tokens []Token, args []argRange, matcher tokenMatcher) bool {
 			k = closeIdx
 		}
 	}
-	return false
+	return argRange{}, false
 }
 
 // collectOwnNames gathers the names the file uses like it/test.
@@ -346,31 +355,15 @@ func (f *fileContext) collectOwnNames(imports []importedName, accepted []testCal
 	return own
 }
 
-// collectProofNames walks the tokens once. A name that starts a statement, may
-// be an own name, is none yet and stands outside every test is collected when
-// it is imported and ends like a test name, or when its call takes fixtures.
+// collectProofNames walks the tokens once and collects every name whose call
+// shows a test. Such a call must stand where a test can stand, so the walk
+// jumps over the calls of tests and hooks. It looks into a call that opens a
+// group or holds a test.
 func (f *fileContext) collectProofNames(accepted []testCall, importedLikeTest map[string]bool, own ownNameSet) {
 	tokens := f.tokens
-	insideEnd, next := -1, 0
 	for i := 0; i < len(tokens); i++ {
-		for next < len(accepted) && accepted[next].nameIdx < i {
-			if accepted[next].closeIdx > insideEnd {
-				insideEnd = accepted[next].closeIdx
-			}
-			next++
-		}
-		if i < insideEnd {
-			continue
-		}
-		tok := tokens[i]
-		// What stands inside a hook is no test.
-		if hookNames[tok.Value] && i+1 < len(tokens) && tokens[i+1].Value == "(" {
-			if closeIdx := f.matcher.closing(i + 1); closeIdx != -1 {
-				insideEnd = closeIdx
-			}
-			continue
-		}
-		if tok.Type != TokenIdent || neverOwnNames[tok.Value] {
+		name := tokens[i].Value
+		if tokens[i].Type != TokenIdent || opensGroup(name) {
 			continue
 		}
 		if i > 0 {
@@ -379,55 +372,101 @@ func (f *fileContext) collectProofNames(accepted []testCall, importedLikeTest ma
 				continue
 			}
 		}
-		// Cheap before a bracket is matched: a title call, or a modifier.
-		if i+1 >= len(tokens) {
+		collected := neverOwnNames[name] || own.has(name)
+		if !collected && !importedLikeTest[name] && !mayShowTest(tokens, i) {
 			continue
 		}
-		switch tokens[i+1].Value {
-		case "(":
-			if i+2 >= len(tokens) || !isTitleLiteral(tokens[i+2]) {
-				continue
-			}
-		case "<":
-			// Type arguments hide the argument list; parse will tell.
-		case ".", "?.":
-			if i+2 >= len(tokens) {
-				continue
-			}
-			if _, isModifier := testCallModifiers[tokens[i+2].Value]; !isModifier {
-				continue
-			}
-		default:
+		end := f.callEnd(i)
+		if end == -1 || holdsTest(accepted, i, end) {
 			continue
 		}
-		if !startsStatement(tokens, i) {
-			continue
+		if !collected && f.showsTest(i, importedLikeTest[name]) {
+			own.add(name, false)
+			collected = true
 		}
-		call, ok := parseTestCall(tokens, i, true, f.matcher)
-		if !ok || call.extraWord || !call.textTitle || holdsTest(accepted, call) {
-			continue
+		if collected || importedLikeTest[name] {
+			i = end
 		}
-		args := argumentsAfterTitle(tokens, f.matcher, call.openIdx, call.closeIdx, call.commaIdx)
-		arg, ok := findCallback(tokens, args, f.matcher)
-		if !ok {
-			continue
-		}
-		if !own.has(tok.Value) {
-			if !importedLikeTest[tok.Value] && !(fixturesFirstParam(tokens, arg) && speaksOfTest(tok.Value)) {
-				continue
-			}
-			own.add(tok.Value, false)
-		}
-		// A test: nothing inside it declares another one.
-		insideEnd = call.closeIdx
 	}
 }
 
-// holdsTest reports whether an accepted test starts inside call. accepted is
-// sorted by name index.
-func holdsTest(accepted []testCall, call testCall) bool {
-	k := sort.Search(len(accepted), func(k int) bool { return accepted[k].nameIdx > call.openIdx })
-	return k < len(accepted) && accepted[k].nameIdx < call.closeIdx
+// mayShowTest is the cheap look at a name before any bracket is matched: the
+// name speaks of a test, and a title, type arguments or a modifier follow.
+func mayShowTest(tokens []Token, i int) bool {
+	if i+2 >= len(tokens) {
+		return false
+	}
+	switch tokens[i+1].Value {
+	case "(":
+		if !isTitleLiteral(tokens[i+2]) {
+			return false
+		}
+	case "<":
+		// Type arguments hide the argument list; showsTest will tell.
+	case ".", "?.":
+		if _, isModifier := testCallModifiers[tokens[i+2].Value]; !isModifier {
+			return false
+		}
+	default:
+		return false
+	}
+	return speaksOfTest(tokens[i].Value)
+}
+
+// showsTest reports whether the call at i proves that its name declares tests:
+// it starts a statement and has a text title and a function literal, which must
+// take fixtures unless the name is an imported one that ends like a test name.
+func (f *fileContext) showsTest(i int, importedLikeTest bool) bool {
+	if !startsStatement(f.tokens, i) {
+		return false
+	}
+	call, ok := parseTestCall(f.tokens, i, true, f.matcher)
+	if !ok || call.extraWord || !call.textTitle {
+		return false
+	}
+	args := argumentsAfterTitle(f.tokens, f.matcher, call.openIdx, call.closeIdx, call.commaIdx)
+	callback, ok := findCallback(f.tokens, args, f.matcher)
+	return ok && (importedLikeTest || fixturesFirstParam(f.tokens, callback))
+}
+
+// callEnd returns the end of the calls behind the name at i, as in
+// it.skip('a', fn), it.each([...])('a', fn) or beforeEach<Context>(fn). It
+// returns -1 when nothing is called or when the call opens a group.
+func (f *fileContext) callEnd(i int) int {
+	tokens, end := f.tokens, -1
+	for curr := i + 1; curr < len(tokens); {
+		switch tok := tokens[curr]; {
+		case tok.Value == "(":
+			end = f.matcher.closing(curr)
+			if end == -1 {
+				return -1
+			}
+			curr = end + 1
+		case tok.Value == "<":
+			next, ok := skipTypeArguments(tokens, curr, f.matcher)
+			if !ok {
+				return end
+			}
+			curr = next
+		case tok.Value == "." || tok.Value == "?.":
+			if curr+1 < len(tokens) && opensGroup(tokens[curr+1].Value) {
+				return -1
+			}
+			curr += 2
+		case tok.Type == TokenTemplate:
+			curr++
+		default:
+			return end
+		}
+	}
+	return end
+}
+
+// holdsTest reports whether an accepted test starts between the tokens start
+// and end. accepted is sorted by name index.
+func holdsTest(accepted []testCall, start, end int) bool {
+	k := sort.Search(len(accepted), func(k int) bool { return accepted[k].nameIdx > start })
+	return k < len(accepted) && accepted[k].nameIdx < end
 }
 
 // speaksOfTest reports whether a name reads as a test declaration: a test word
@@ -548,8 +587,8 @@ func collectExtendedDeclarations(tokens []Token, matcher tokenMatcher, own ownNa
 		if !ok {
 			continue
 		}
-		shown := base == "mergeTests" || knownTestNames[base] || own[base] || speaksOfTest(base)
-		if shown || speaksOfTest(nameTok.Value) {
+		shown := base == "mergeTests" || knownTestNames[base] || own[base]
+		if shown || speaksOfTest(base) || speaksOfTest(nameTok.Value) {
 			own.add(nameTok.Value, shown)
 		}
 	}
