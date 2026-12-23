@@ -145,6 +145,46 @@ func TestJSXSourceKeepsEveryTest(t *testing.T) {
 			"line separator and a comment before the closing angle",
 			"type F = <T // note\u2028>(x: T) => T; render(<A>it's</A>);",
 		},
+		{
+			"non-null value divided in an attribute",
+			"render(<Bar width={size! / 2} />);",
+		},
+		{
+			"two non-null values divided in an attribute",
+			`render(<Bar pct={(done! / all!) * 100} href="/x" />);`,
+		},
+		{
+			"non-null value divided in element text",
+			"render(<p>{total! / 2}</p>);",
+		},
+		{
+			"non-null element divided",
+			"const r = a[0]! / b / c;",
+		},
+		{
+			"non-null call divided with a slash string",
+			"const r = f()! / 2 + '/';",
+		},
+		{
+			"non-null method call divided with an apostrophe string",
+			`const r = m.get('a')! / 2 + "'";`,
+		},
+		{
+			"not operator before a regular expression",
+			`if (ok && !/['"]/.test(s)) {}`,
+		},
+		{
+			"not operator after return",
+			`return !/['"]/.test(s);`,
+		},
+		{
+			"not operator on the line after a call",
+			"foo()\n!/['\"]/.test(s) && bar()",
+		},
+		{
+			"element behind a compound assignment",
+			"h += <b>it's</b>;",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,12 +193,29 @@ func TestJSXSourceKeepsEveryTest(t *testing.T) {
 	}
 }
 
-// TestTemplatesInPlainTSKeepsEveryTest keeps one template row in a file without
-// JSX: there is no element to hold the brace depth, so `${...}` must count on
-// its own.
-func TestTemplatesInPlainTSKeepsEveryTest(t *testing.T) {
-	body := "const s = " + tick + "a ${b} it's ${" + tick + "inner ${c}" + tick + "}" + tick + ";"
-	wantTwoTests(t, "case.test.ts", withSecondTest(body))
+// TestRowsInPlainTSKeepsEveryTest reads rows in a file without JSX, where there
+// is no element to hold the brace depth, so `${...}` and brackets must count on
+// their own.
+func TestRowsInPlainTSKeepsEveryTest(t *testing.T) {
+	cases := []struct{ name, body string }{
+		{
+			"nested templates with an apostrophe",
+			"const s = " + tick + "a ${b} it's ${" + tick + "inner ${c}" + tick + "}" + tick + ";",
+		},
+		{
+			"non-null values divided in a template",
+			"const s = " + tick + "${w! / 2}/${h! / 2}" + tick + ";",
+		},
+		{
+			"regular expression behind a compound assignment",
+			`pattern += /['"]/.source;`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantTwoTests(t, "case.test.ts", withSecondTest(tc.body))
+		})
+	}
 }
 
 // withSecondTest puts a body inside a first test and appends a second test, so

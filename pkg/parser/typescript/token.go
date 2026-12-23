@@ -360,7 +360,7 @@ func (l *Lexer) Tokenize() []Token {
 			}
 			prev := val
 			if prevToken == "." || prevToken == "?." {
-				prev = propertyName
+				prev = valueEnd
 			}
 			l.appendToken(&tokens, &prevToken, tok, prev)
 			continue
@@ -461,7 +461,13 @@ func (l *Lexer) Tokenize() []Token {
 			Offset: start,
 			Line:   startLine,
 		}
-		l.appendToken(&tokens, &prevToken, tok, tok.Value)
+		prev := tok.Value
+		// `size!` is a value, `!size` is not: directly behind a value, `!` is
+		// TypeScript's non-null operator. No line break may stand in front of it.
+		if prev == "!" && !isRegexStarterToken(prevToken) && !isSpaceByte(l.src[start-1]) {
+			prev = valueEnd
+		}
+		l.appendToken(&tokens, &prevToken, tok, prev)
 	}
 
 	if l.scanErr == nil && l.openCount > 0 {
@@ -485,11 +491,14 @@ func (l *Lexer) Tokenize() []Token {
 	return tokens
 }
 
-// propertyName is the previous token after an identifier that follows `.` or
-// `?.`: a property name starts neither an expression nor a regular expression,
-// even when it is spelled like a keyword, and no source produces this value.
-const propertyName = "property name"
+// valueEnd is the previous token after something that ends a value: a property
+// name behind `.` or `?.`, or a `!` non-null assertion. Such a token starts
+// neither an expression nor a regular expression, whatever its text says, and
+// no source produces this value.
+const valueEnd = "a value ends here"
 
+// isRegexStarterToken reports whether a `/` behind this token starts a regular
+// expression rather than a division.
 func isRegexStarterToken(prevToken string) bool {
 	switch prevToken {
 	// A `.` is here because `...` is three of them: nothing but a regular
@@ -497,6 +506,7 @@ func isRegexStarterToken(prevToken string) bool {
 	case "", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", ".",
 		"return", "typeof", "case", "default", "void", "delete", "throw", "await", "yield",
 		"=>", "&&", "||", "??", "==", "===", "!=", "!==", "+", "-", "*", "<", ">", "<=", ">=",
+		"+=", "-=", "*=", "/=",
 		"in", "of", "else", "instanceof":
 		return true
 	default:
@@ -585,7 +595,7 @@ func punctTokenLen(src string, start int) int {
 
 func isExpressionStarterToken(prevToken string) bool {
 	switch prevToken {
-	case "", "(", ",", "=", ":", "?", "[", "{", "}", ";", "=>", "&&", "||", "??", "!",
+	case "", "(", ",", "=", "+=", ":", "?", "[", "{", "}", ";", "=>", "&&", "||", "??", "!",
 		"return", "yield", "default", "await", "case",
 		"void", "typeof", "delete", "throw", "else", "do":
 		return true
