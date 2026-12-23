@@ -152,44 +152,153 @@ func TestSnapshotOnlyRule(t *testing.T) {
 func TestFloatingAssertRule(t *testing.T) {
 	checker := typescript.NewFloatingAssertRule()
 
-	// Positive: un-awaited resolves
-	unitPos := parser.TestUnit{
-		Name:      "floating async assertion",
-		FilePath:  "weak.test.ts",
-		StartLine: 22,
-		RawBody:   "expect(fetchUser('a')).resolves.toEqual({ id: 'a' });",
-	}
-	vPos := checker.Evaluate(unitPos)
-	if len(vPos) != 1 {
-		t.Fatalf("expected 1 floating assert violation, got %d", len(vPos))
-	}
-	if vPos[0].RuleID != "GUARD-TS-FLOATING-ASSERT" {
-		t.Errorf("expected GUARD-TS-FLOATING-ASSERT, got %s", vPos[0].RuleID)
-	}
-	if vPos[0].Severity != models.SeverityWarning {
-		t.Errorf("expected Warning severity, got %s", vPos[0].Severity)
+	tests := []struct {
+		name     string
+		body     string
+		expected int
+		line     int
+	}{
+		{
+			name:     "un-awaited resolves",
+			body:     "expect(fetchUser('a')).resolves.toEqual({ id: 'a' });",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "awaited assertion",
+			body:     "await expect(fetchUser('a')).resolves.toEqual({ id: 'a' });",
+			expected: 0,
+		},
+		{
+			name:     "returned assertion",
+			body:     "return expect(fetchUser('a')).resolves.toEqual({ id: 'a' });",
+			expected: 0,
+		},
+		{
+			name:     "variable called rejects",
+			body:     "expect(rejects).toHaveLength(2)",
+			expected: 0,
+		},
+		{
+			name:     "function called resolves inside expect",
+			body:     "expect(await resolves('t')).toBe(true)",
+			expected: 0,
+		},
+		{
+			name:     "object property called resolves",
+			body:     "expect({ resolves: 1 }).toEqual(x)",
+			expected: 0,
+		},
+		{
+			name:     "multi-line chain behind an async callback",
+			body:     "expect(async () => {\n  await create(ctx)\n}).rejects.toThrow(/lifespan/)",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "awaited multi-line chain behind an async callback",
+			body:     "await expect(async () => {\n  await create(ctx)\n}).rejects.toThrow(/lifespan/)",
+			expected: 0,
+		},
+		{
+			name:     "returned multi-line chain",
+			body:     "return expect(async () => {\n  await create(ctx)\n}).rejects.toThrow(/lifespan/)",
+			expected: 0,
+		},
+		{
+			name:     "member on the next line",
+			body:     "expect(p)\n  .resolves.toBe(1)",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "statement after an awaited setup without semicolons",
+			body:     "await setup()\nexpect(p).resolves.toBe(1)",
+			expected: 1,
+			line:     23,
+		},
+		{
+			name:     "member chain through not",
+			body:     "expect(p).not.rejects.toThrow()",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "soft expectation",
+			body:     "expect.soft(p).resolves.toBe(1)",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "expect as an awaited Promise.all argument",
+			body:     "await Promise.all([\n  expect(a).resolves.toBe(1),\n])",
+			expected: 0,
+		},
+		{
+			name:     "type arguments before the call",
+			body:     "expect<number>(p).resolves.toBe(1)",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "object type arguments before the call",
+			body:     "expect<{ a: string }>(p).resolves.toBe(x)",
+			expected: 1,
+			line:     22,
+		},
+		{
+			name:     "extend is not an assertion call",
+			body:     "expect.extend({ rejects: () => 1 })",
+			expected: 0,
+		},
+		{
+			name:     "assigned assertion",
+			body:     "const done = expect(p).resolves.toBe(1)",
+			expected: 0,
+		},
+		{
+			name:     "second element of a Promise.all array",
+			body:     "await Promise.all([\n  expect(a).resolves.toBe(1),\n  expect(b).resolves.toBe(2),\n])",
+			expected: 0,
+		},
+		{
+			name:     "second element after a comment line",
+			body:     "await Promise.all([\n  expect(a).resolves.toBe(1),\n  // second\n  expect(b).resolves.toBe(2),\n])",
+			expected: 0,
+		},
+		{
+			name:     "elements of an assigned array",
+			body:     "const done = [\n  expect(a).resolves.toBe(1),\n  expect(b).resolves.toBe(2)\n]",
+			expected: 0,
+		},
+		{
+			name:     "second argument of a call",
+			body:     "run(a,\n  expect(p).resolves.toBe(1))",
+			expected: 0,
+		},
 	}
 
-	// Negative: awaited
-	unitAwaited := parser.TestUnit{
-		Name:      "awaited assertion",
-		FilePath:  "valid.test.ts",
-		StartLine: 22,
-		RawBody:   "await expect(fetchUser('a')).resolves.toEqual({ id: 'a' });",
-	}
-	if len(checker.Evaluate(unitAwaited)) != 0 {
-		t.Errorf("expected 0 violations when awaited")
-	}
-
-	// Negative: returned
-	unitReturned := parser.TestUnit{
-		Name:      "returned assertion",
-		FilePath:  "valid.test.ts",
-		StartLine: 22,
-		RawBody:   "return expect(fetchUser('a')).resolves.toEqual({ id: 'a' });",
-	}
-	if len(checker.Evaluate(unitReturned)) != 0 {
-		t.Errorf("expected 0 violations when returned")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			unit := parser.TestUnit{
+				Name:      tc.name,
+				FilePath:  "floating.test.ts",
+				StartLine: 22,
+				RawBody:   tc.body,
+			}
+			violations := checker.Evaluate(unit)
+			if len(violations) != tc.expected {
+				t.Fatalf("expected %d violations, got %d: %+v", tc.expected, len(violations), violations)
+			}
+			for _, v := range violations {
+				if v.RuleID != "GUARD-TS-FLOATING-ASSERT" || v.Severity != models.SeverityWarning {
+					t.Errorf("unexpected violation identity: %s %s", v.RuleID, v.Severity)
+				}
+				if v.LineNumber != tc.line {
+					t.Errorf("expected line %d, got %d", tc.line, v.LineNumber)
+				}
+			}
+		})
 	}
 }
 
@@ -1160,6 +1269,60 @@ func TestConditionalAssertBranchTotality(t *testing.T) {
 `,
 			expected: 1,
 			line:     7,
+		},
+		{
+			name: "ternary without semicolons leaves the next check alone",
+			body: `
+    const tail = trailingSlash ? '/' : ''
+    expect(link(tail)).toBe('/a/')
+`,
+			expected: 0,
+		},
+		{
+			name: "ternary operators on their own lines leave the next check alone",
+			body: `
+    const tail = trailingSlash
+      ? '/'
+      : ''
+    expect(link(tail)).toBe('/a/')
+`,
+			expected: 0,
+		},
+		{
+			name: "ternary argument before a callback leaves its checks alone",
+			body: `
+    run(fast ? 1 : 2, () => { expect(x).toBe(1) })
+`,
+			expected: 0,
+		},
+		{
+			name: "ternary with one arm asserting and a following statement",
+			body: `
+    const r = flag ? expect(a()).toBe(1) : undefined
+    record(r)
+`,
+			expected: 1,
+			line:     6,
+		},
+		{
+			name: "ternary with both arms asserting and no semicolon",
+			body: `
+    const r = flag ? expect(a()).toBe(1) : expect(b()).toBe(2)
+`,
+			expected: 0,
+		},
+		{
+			name: "multi-line ternary leaves a following if check on its line",
+			body: `
+    const x = flag
+      ? a
+      : b
+    if (x) {
+      expect(x).toBe('a')
+    }
+`,
+			expected: 1,
+			line:     9,
 		},
 	}
 

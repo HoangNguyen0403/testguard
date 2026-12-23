@@ -277,40 +277,14 @@ func (r *FloatingAssertRule) Evaluate(unit parser.TestUnit) []models.Violation {
 			continue
 		}
 
-		// Find call expect(...)
-		if i+1 >= n || tokens[i+1].Value != "(" {
+		closeIdx := expectCallClose(tokens, i)
+		if closeIdx == -1 {
 			continue
 		}
-
-		// Check if chain contains resolves or rejects
-		curr := i + 1
-		hasAsyncMatcher := false
-		for curr < n && tokens[curr].Value != ";" && tokens[curr].Line == tok.Line {
-			if tokens[curr].Value == "resolves" || tokens[curr].Value == "rejects" {
-				hasAsyncMatcher = true
-				break
-			}
-			curr++
-		}
-		if !hasAsyncMatcher {
+		if !asyncMatcherMember(tokens, closeIdx+1) {
 			continue
 		}
-
-		// Inspect tokens before expect on this statement
-		isFloating := true
-		for b := i - 1; b >= 0; b-- {
-			pt := tokens[b]
-			if pt.Value == ";" || pt.Value == "{" || pt.Value == "}" {
-				break
-			}
-			if pt.Value == "await" || pt.Value == "return" || pt.Value == "void" ||
-				pt.Value == "=" || pt.Value == "[" || pt.Value == "(" || pt.Value == "," || pt.Value == "=>" {
-				isFloating = false
-				break
-			}
-		}
-
-		if isFloating {
+		if floatingExpect(tokens, i) {
 			line := bodyStartLine(unit) + (tok.Line - 1)
 			violations = append(violations, models.Violation{
 				RuleID:     "GUARD-TS-FLOATING-ASSERT",
@@ -325,6 +299,102 @@ func (r *FloatingAssertRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}
 
 	return violations
+}
+
+// expectCallClose returns the index of the ')' closing the call that starts at
+// the expect token at idx, covering expect(...), expect.soft(...) and
+// expect<T>(...). It returns -1 for any other use of the word expect.
+func expectCallClose(tokens []ts.Token, idx int) int {
+	k := idx + 1
+	if k+1 < len(tokens) && tokens[k].Value == "." && tokens[k+1].Value == "soft" {
+		k += 2
+	}
+	if k < len(tokens) && tokens[k].Value == "<" {
+		if k = matchingAngleIndex(tokens, k); k == -1 {
+			return -1
+		}
+		k++
+	}
+	if k >= len(tokens) || tokens[k].Value != "(" {
+		return -1
+	}
+	return matchingTokenIndex(tokens, k)
+}
+
+// asyncMatcherMember reports whether the member chain starting at start, the
+// token after expect's call, contains resolves or rejects. The chain runs over
+// line breaks and through member calls, so a multi-line chain is read whole.
+func asyncMatcherMember(tokens []ts.Token, start int) bool {
+	for k := start; k < len(tokens); {
+		if tokens[k].Value != "." && tokens[k].Value != "?." {
+			return false
+		}
+		k++
+		if k >= len(tokens) || tokens[k].Type != ts.TokenIdent {
+			return false
+		}
+		if tokens[k].Value == "resolves" || tokens[k].Value == "rejects" {
+			return true
+		}
+		k++
+		for k < len(tokens) && tokens[k].Value == "(" {
+			closeIdx := matchingTokenIndex(tokens, k)
+			if closeIdx == -1 {
+				return false
+			}
+			k = closeIdx + 1
+		}
+	}
+	return false
+}
+
+// floatingExpect reports whether the expect call at idx starts a statement, so
+// the promise it returns is neither awaited, returned nor passed on. The scan
+// stops at a line break that ends the preceding statement, so an awaited call
+// on an earlier line cannot mark this expect as handled.
+func floatingExpect(tokens []ts.Token, idx int) bool {
+	for b := idx - 1; b >= 0; b-- {
+		pt := tokens[b]
+		if pt.Value == ";" || pt.Value == "{" || pt.Value == "}" {
+			return true
+		}
+		switch pt.Value {
+		case "await", "return", "void", "=", "[", "(", ",", "=>":
+			return false
+		}
+		if tokens[b+1].Line > pt.Line &&
+			!expressionNeedsRightOperand(pt.Value) && !continuesPreviousExpression(tokens[b+1].Value) {
+			return true
+		}
+	}
+	return true
+}
+
+// matchingAngleIndex returns the index of the '>' closing the '<' at openIdx,
+// or -1 when the candidate is not a balanced type argument list. Bracketed
+// types such as { a: string } are stepped over whole.
+func matchingAngleIndex(tokens []ts.Token, openIdx int) int {
+	depth := 0
+	for k := openIdx; k < len(tokens); k++ {
+		switch tokens[k].Value {
+		case "<":
+			depth++
+		case ">":
+			depth--
+			if depth == 0 {
+				return k
+			}
+		case "(", "[", "{":
+			closeIdx := matchingTokenIndex(tokens, k)
+			if closeIdx == -1 {
+				return -1
+			}
+			k = closeIdx
+		case ";":
+			return -1
+		}
+	}
+	return -1
 }
 
 // CatchOnlyRule reports tests where all assertions are swallowed in catch blocks without a fail() guard.
@@ -918,46 +988,29 @@ func switchClauses(tokens []ts.Token, bodyOpen, bodyClose int) ([]switchClause, 
 	return clauses, hasDefault
 }
 
-// ternarySpan returns the token range of the ternary whose '?' is at qIdx.
+// ternarySpan returns the token range of the ternary whose '?' is at qIdx. The
+// range ends where the expression after the '?' ends, so statements that follow
+// a ternary without a semicolon stay outside it.
 func ternarySpan(tokens []ts.Token, qIdx, line int) conditionalSpan {
 	span := conditionalSpan{startOff: tokens[qIdx].Offset, endOff: tokens[qIdx].Offset + 1, line: line}
-	depth := 0
-	for k := qIdx + 1; k < len(tokens); k++ {
-		switch tokens[k].Value {
-		case "(", "[", "{":
-			depth++
-		case ")", "]", "}":
-			if depth == 0 {
-				return span
-			}
-			depth--
-		case ";":
-			if depth == 0 {
-				return span
-			}
-		}
-		span.endOff = tokens[k].Offset + len(tokens[k].Value)
+	if end := expressionEnd(tokens, qIdx+1); end > qIdx+1 {
+		span.endOff = tokens[end-1].Offset + len(tokens[end-1].Value)
 	}
 	return span
 }
 
 // ternaryColon returns the byte offset of the ':' pairing the '?' at qIdx, or
-// -1 when the ternary shape is ambiguous.
+// -1 when the ternary shape is ambiguous. Only tokens inside the ternary's
+// expression are read, so a ':' in a later statement is never mistaken for it.
 func ternaryColon(tokens []ts.Token, qIdx int) int {
+	end := expressionEnd(tokens, qIdx+1)
 	depth := 0
-	for k := qIdx + 1; k < len(tokens); k++ {
+	for k := qIdx + 1; k < end; k++ {
 		switch tokens[k].Value {
 		case "(", "[", "{":
 			depth++
 		case ")", "]", "}":
-			if depth == 0 {
-				return -1
-			}
 			depth--
-		case ";":
-			if depth == 0 {
-				return -1
-			}
 		case ":":
 			if depth == 0 {
 				return tokens[k].Offset
@@ -1459,7 +1512,7 @@ func conciseArrowBodySpans(tokens []ts.Token) [][2]int {
 		if i < coveredUntil || isTypeArrow(tokens, i) {
 			continue
 		}
-		end := conciseArrowBodyEnd(tokens, i+1)
+		end := expressionEnd(tokens, i+1)
 		if end <= i+1 {
 			continue
 		}
@@ -1576,12 +1629,12 @@ func isTypeAlias(tokens []ts.Token, eqIdx int) bool {
 	return false
 }
 
-// conciseArrowBodyEnd returns the exclusive token index where the concise
-// arrow body starting at start ends. The body stops at the delimiter that
-// closes or separates its expression at bracket depth zero, or at an ASI line
-// break that neither the last token of the line nor the first token of the
-// next line continues.
-func conciseArrowBodyEnd(tokens []ts.Token, start int) int {
+// expressionEnd returns the exclusive token index where the expression
+// starting at start ends, as in a concise arrow body or a ternary's expression.
+// It stops at the delimiter that closes or separates the expression at bracket
+// depth zero, or at an ASI line break that neither the last token of the line
+// nor the first token of the next line continues.
+func expressionEnd(tokens []ts.Token, start int) int {
 	n := len(tokens)
 	depth := 0
 	for k := start; k < n; k++ {
