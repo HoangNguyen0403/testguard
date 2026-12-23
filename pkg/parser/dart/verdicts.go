@@ -26,11 +26,11 @@ func hasAlwaysSkip(src string, span [2]int) bool {
 	if start > end {
 		return false
 	}
-	if strings.HasPrefix(src[start:end], "true") && skipWhitespaceAndOnlyComments(src, start+4) == end {
+	if strings.HasPrefix(src[start:end], "true") && skipWhitespaceAndOnlyComments(src, start+4) >= end {
 		return true
 	}
-	_, stringEnd, ok := readAdjacentDartStrings(src, start, end)
-	return ok && stringEnd == end
+	_, ok := readAdjacentDartStrings(src, start, end)
+	return ok
 }
 
 // hasLibrarySkip finds an unconditional @Skip annotation before declarations.

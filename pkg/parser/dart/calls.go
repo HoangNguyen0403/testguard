@@ -117,7 +117,7 @@ func readDartCall(src string, start, afterName int, name string) (dartCall, bool
 		return call, true
 	}
 	titleSpan := call.positional[0]
-	if title, end, ok := readAdjacentDartStrings(src, titleSpan[0], titleSpan[1]); ok && end == titleSpan[1] {
+	if title, ok := readAdjacentDartStrings(src, titleSpan[0], titleSpan[1]); ok {
 		call.title = title
 	} else {
 		call.title = strings.TrimSpace(src[titleSpan[0]:titleSpan[1]])
@@ -143,7 +143,7 @@ func (call *dartCall) readCallback(src string) {
 	if start > end {
 		return
 	}
-	if _, stringEnd, ok := readAdjacentDartStrings(src, start, end); ok && stringEnd == end {
+	if _, ok := readAdjacentDartStrings(src, start, end); ok {
 		call.callbackString = true
 		return
 	}
@@ -273,27 +273,23 @@ func hasNamedArg(call dartCall, name string) bool {
 	return ok
 }
 
-// readAdjacentDartStrings joins adjacent string literals within a source span.
-func readAdjacentDartStrings(src string, start, limit int) (string, int, bool) {
+// readAdjacentDartStrings reports whether the span holds only string literals,
+// joining them. White space and comments may reach beyond limit; a literal that
+// ends beyond it may not.
+func readAdjacentDartStrings(src string, start, limit int) (string, bool) {
 	var joined strings.Builder
 	count := 0
 	i := skipWhitespaceAndOnlyComments(src, start)
-	if i > limit {
-		return "", start, false
-	}
 	for i < limit {
 		content, end := readDartStringLiteral(src, i)
 		if end <= i || end > limit {
-			return "", start, false
+			return "", false
 		}
 		joined.WriteString(content)
 		count++
 		i = skipWhitespaceAndOnlyComments(src, end)
-		if i > limit {
-			return "", start, false
-		}
 	}
-	return joined.String(), i, count > 0
+	return joined.String(), count > 0
 }
 
 // dartNamedValue returns a named argument's expression, unwrapping () =>.

@@ -120,6 +120,13 @@ func TestCallScannerFindsDartTestForms(t *testing.T) {
 		{name: "bloc empty named value", source: `blocTest<A, B>('empty seed', seed:)`, wantName: "empty seed", wantCount: 1, wantKind: "bloc"},
 		{name: "dynamic group uses source title", source: `group(CartBloc, () { test('c', () {}); })`, wantName: "c", wantScope: "CartBloc", empty: true, wantCount: 1, wantKind: "unit"},
 		{name: "group adjacent strings", source: `group('a ' 'b', () { test('c', () {}); })`, wantName: "c", wantScope: "a b", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title before a space and comma", source: `t.test('x' , () {})`, wantName: "x", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title before a line break", source: "test('x'\n, () {})", wantName: "x", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title before a comment", source: `test('x' /* c */ , () {})`, wantName: "x", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title split by a line comment", source: "test('a' // c\n'b' , () {})", wantName: "ab", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "group title split by a line comment", source: "t.group('g' // c\n, () { test('x', () {}); })", wantName: "x", wantScope: "g", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "dot group with expression title has no scope", source: `match.group(index, () { test('x', () {}); });`, wantName: "x", wantScope: "", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "blocTest expression title without build is no test", source: `blocTest(name, act: (b) => b.add(1));`, wantCount: 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
