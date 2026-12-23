@@ -10,6 +10,7 @@ import (
 // source. disabled marks a skipped declaration/block; nested marks @Nested.
 type sourceRange struct {
 	start, end int
+	name       string
 	disabled   bool
 	nested     bool
 }
@@ -60,7 +61,8 @@ func kotlinClassRanges(src string) []sourceRange {
 			disabled = disabled || annotation.Ignored || annotation.Name == "Ignored"
 			nested = nested || annotation.Name == "Nested"
 		}
-		ranges = append(ranges, sourceRange{start: open, end: close, disabled: disabled, nested: nested})
+		_, className, _ := readIdent(src, skipWhitespaceAndComments(src, i+length))
+		ranges = append(ranges, sourceRange{start: open, end: close, name: className, disabled: disabled, nested: nested})
 		i += length
 	}
 	return ranges
@@ -75,52 +77,127 @@ func kotlinClassKeyword(src string, i int) (string, int) {
 	return "", 0
 }
 
-// findKotlinClassBody returns the class body brace offset, a fallback lambda
-// brace offset, or -1 when neither exists. The fallback captures suites such as
-// class A : FunSpec({ ... }) without claiming a later class body.
+// findKotlinClassBody reads a class header and returns only its top-level body
+// brace, retaining the FunSpec lambda fallback when a supertype has no body.
 func findKotlinClassBody(src string, start int) int {
-	parenDepth, bracketDepth := 0, 0
-	fallback := -1
-	for i := start; i < len(src); {
-		if word, _ := kotlinClassKeyword(src, i); word != "" {
-			return fallback
+	i := skipWhitespaceAndComments(src, start)
+	_, name, i := readIdent(src, i)
+	if name == "" {
+		return -1
+	}
+	i = skipWhitespaceAndComments(src, i)
+	if i < len(src) && src[i] == '<' {
+		end, ok := scanTypeArgumentList(src, i)
+		if !ok {
+			return -1
 		}
-		if next := skipCommentsAndStrings(src, i); next != i {
-			i = next
+		i = skipWhitespaceAndComments(src, end+1)
+	}
+	hasConstructorPrefix, hasConstructor := false, false
+	for {
+		if i >= len(src) {
+			return -1
+		}
+		if src[i] == '@' {
+			hasConstructorPrefix = true
+			i = skipWhitespaceAndComments(src, skipKotlinAnnotation(src, i))
 			continue
 		}
-		switch src[i] {
-		case '(':
-			parenDepth++
-		case ')':
-			if parenDepth > 0 {
-				parenDepth--
-			}
-		case '[':
-			bracketDepth++
-		case ']':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-		case '{':
-			if parenDepth == 0 && bracketDepth == 0 {
-				return i
-			}
-			if fallback < 0 {
-				fallback = i
-			}
-			if end := findMatchingBrace(src, i); end >= 0 {
-				i = end + 1
-				continue
-			}
-		case ';':
-			if parenDepth == 0 && bracketDepth == 0 {
+		word, _, end := readIdent(src, i)
+		if word == "constructor" {
+			hasConstructorPrefix, hasConstructor = true, true
+			i = skipWhitespaceAndComments(src, end)
+			continue
+		}
+		if isModifier(word) {
+			hasConstructorPrefix = true
+			i = skipWhitespaceAndComments(src, end)
+			continue
+		}
+		break
+	}
+	if hasConstructorPrefix && !hasConstructor {
+		return -1
+	}
+	if i < len(src) && src[i] == '(' {
+		end := findMatchingParen(src, i)
+		if end < 0 {
+			return -1
+		}
+		i = skipWhitespaceAndComments(src, end+1)
+	}
+	fallback := -1
+	if i < len(src) && src[i] == ':' {
+		i = skipWhitespaceAndComments(src, i+1)
+		for {
+			typeStart := i
+			typeEnd := skipKotlinType(src, typeStart)
+			if typeEnd == typeStart {
 				return -1
 			}
+			i = skipWhitespaceAndComments(src, typeEnd)
+			if i < len(src) && src[i] == '(' {
+				end := findMatchingParen(src, i)
+				if end < 0 {
+					return -1
+				}
+				fallback = findLambdaInRange(src, typeStart, end+1)
+				i = skipWhitespaceAndComments(src, end+1)
+			}
+			if word, _, end := readIdent(src, i); word == "by" {
+				i = skipKotlinDelegationExpression(src, end)
+				if i == end {
+					return -1
+				}
+				i = skipWhitespaceAndComments(src, i)
+			}
+			if i < len(src) && src[i] == ',' {
+				i = skipWhitespaceAndComments(src, i+1)
+				continue
+			}
+			break
 		}
-		i++
+	}
+	if word, _, _ := readIdent(src, i); word == "where" {
+		i = skipKotlinWhereClause(src, i)
+		if i < 0 {
+			return -1
+		}
+	}
+	i = skipWhitespaceAndComments(src, i)
+	if i < len(src) && src[i] == '{' {
+		return i
 	}
 	return fallback
+}
+
+// skipKotlinAnnotation skips an annotation and its optional arguments.
+func skipKotlinAnnotation(src string, i int) int {
+	i++
+	for i < len(src) && (isIdentPart(src[i]) || src[i] == '.' || src[i] == ':') {
+		i++
+	}
+	i = skipWhitespaceAndComments(src, i)
+	if i < len(src) && src[i] == '(' {
+		if end := findMatchingParen(src, i); end >= 0 {
+			return end + 1
+		}
+	}
+	return i
+}
+
+// findLambdaInRange returns the first lambda brace within a source range.
+func findLambdaInRange(src string, start, end int) int {
+	for i := start; i < end; i++ {
+		if next := skipCommentsAndStrings(src, i); next != i {
+			i = next - 1
+			continue
+		}
+		if src[i] == '{' {
+			return i
+		}
+	}
+	return -1
 }
 
 // classAnnotationStart returns the earliest modifier or annotation offset
@@ -226,20 +303,7 @@ func kotestSkipRanges(src string) []sourceRange {
 			i += length
 			continue
 		}
-		afterTitle := skipWhitespaceAndComments(src, closeParen+1)
-		configDisabled := false
-		if afterTitle < len(src) && src[afterTitle] == '.' &&
-			strings.HasPrefix(src[afterTitle+1:], "config") &&
-			(afterTitle+1+len("config") == len(src) || !isIdentPart(src[afterTitle+1+len("config")])) {
-			openConfig := skipWhitespaceAndComments(src, afterTitle+1+len("config"))
-			if openConfig < len(src) && src[openConfig] == '(' {
-				closeConfig := findMatchingParen(src, openConfig)
-				if closeConfig >= 0 {
-					configDisabled = kotestConfigDisables(src[openConfig+1 : closeConfig])
-					afterTitle = closeConfig + 1
-				}
-			}
-		}
+		afterTitle, configDisabled := skipKotestConfig(src, closeParen+1)
 		openBrace := skipWhitespaceAndComments(src, afterTitle)
 		if openBrace >= len(src) || src[openBrace] != '{' {
 			i += length
@@ -261,7 +325,27 @@ func kotestSkipRanges(src string) []sourceRange {
 	return ranges
 }
 
-// inSkippedRange reports whether offset lies strictly inside any skipped range.
+// skipKotestConfig reads an optional .config(...) call and reports whether it disables the test.
+func skipKotestConfig(src string, start int) (int, bool) {
+	i := skipWhitespaceAndComments(src, start)
+	if i >= len(src) || src[i] != '.' {
+		return start, false
+	}
+	i = skipWhitespaceAndComments(src, i+1)
+	if !strings.HasPrefix(src[i:], "config") || (i+len("config") < len(src) && isIdentPart(src[i+len("config")])) {
+		return start, false
+	}
+	i = skipWhitespaceAndComments(src, i+len("config"))
+	if i >= len(src) || src[i] != '(' {
+		return start, false
+	}
+	end := findMatchingParen(src, i)
+	if end < 0 {
+		return start, false
+	}
+	return end + 1, kotestConfigDisables(src[i+1 : end])
+}
+
 func kotestConfigDisables(args string) bool {
 	start := 0
 	depthParen, depthBracket, depthBrace := 0, 0, 0
@@ -320,6 +404,7 @@ func kotestDisabledEnabledArgument(arg string) bool {
 	return skipWhitespaceAndComments(arg, i+len("false")) == len(arg)
 }
 
+// inSkippedRange reports whether offset lies strictly inside any skipped range.
 func inSkippedRange(offset int, ranges []sourceRange) bool {
 	for _, r := range ranges {
 		if offset > r.start && offset < r.end {

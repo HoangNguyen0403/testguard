@@ -1,5 +1,5 @@
 {
-  "analyzed_tests": 24,
+  "analyzed_tests": 27,
   "cases": [
     {"path": "CasesTest.kt", "line": 10, "kind": "empty", "verdict": "empty_test"},
     {"path": "CasesTest.kt", "line": 12, "kind": "comment_only", "verdict": "empty_test"},
@@ -26,6 +26,9 @@
     {"path": "CasesTest.kt", "line": 107, "kind": "skipped", "verdict": "none"},
     {"path": "CasesTest.kt", "line": 113, "kind": "skipped", "verdict": "none", "discovered": false},
     {"path": "CasesTest.kt", "line": 116, "kind": "note", "verdict": "no_check_found", "calls": ["render"]},
-    {"path": "OkHttpCallTest.kt", "line": 5, "kind": "note", "verdict": "no_check_found", "calls": ["enableTls", "get"]}
+    {"path": "OkHttpCallTest.kt", "line": 5, "kind": "note", "verdict": "no_check_found", "calls": ["enableTls", "get"]},
+    {"path": "CasesTest.kt", "line": 120, "kind": "empty", "verdict": "empty_test"},
+    {"path": "CasesTest.kt", "line": 121, "kind": "note", "verdict": "no_check_found", "calls": ["prüfe"]},
+    {"path": "CasesTest.kt", "line": 125, "kind": "skipped", "verdict": "none"}
   ]
 }
