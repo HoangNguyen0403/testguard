@@ -242,7 +242,7 @@ func skippedCallRanges(tokens []Token, matcher tokenMatcher) []tokenRange {
 		if rootIdx == -1 {
 			continue
 		}
-		openIdx, ok := callArgs(tokens, rootIdx, scopeCallModifiers, nil, matcher)
+		openIdx, ok, _ := callArgs(tokens, rootIdx, scopeCallModifiers, nil, matcher)
 		if !ok {
 			continue
 		}

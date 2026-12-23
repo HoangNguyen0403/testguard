@@ -119,6 +119,21 @@ The best-of-five scan time in seconds changed as follows: Go standard library 1.
 
 These are scanner report counts, not test-quality scores. Nobody individually adjudicated the 2,129 notes; each means only that no check was recognized. All scans were complete and used the same source snapshots, but the comparison does not measure recall or establish production-test quality.
 
+## Test discovery check (2026-12-23)
+
+This check asks whether TestGuard finds the tests at all. For Dart and TypeScript, the languages' own parsers list the test calls (`package:analyzer`; `acorn` after removing the types). For Kotlin and Swift, a text search lists the functions marked as tests. "Before" is commit `c4652e4`, "now" is commit `643b90e`.
+
+| Language | Projects | Tests in the reference | Found before | Found now |
+|---|---|---:|---:|---:|
+| Dart | Bloc, five packages of Flutter 3.50.1, 13 packages from pub.dev | 38,010 | 37,379 | 38,010 |
+| TypeScript | Vue, TanStack Query, Redux Toolkit, typescript-eslint, Vitest, Zod | 13,981 | 13,730 | 13,981 |
+| Kotlin | OkHttp, Ktor, kotlinx.coroutines, Arrow, LeakCanary, Moshi, Turbine, detekt | 13,697 | 13,502 | 13,696 |
+| Swift | Alamofire, Apple container, SwiftNIO, SwiftLint, Vapor, Nimble, swift-argument-parser, swift-collections, TCA | 4,688 | 4,686 | 4,686 |
+
+The gaps were uneven: 87 of 199 tests in Moshi, 186 of 1,190 in Bloc, and 125 of 1,001 in typescript-eslint were missing. The Kotlin test still missing is an abstract function. The two in Swift are one test of Vapor with two `@Test` lines, one per build flag (`#if`).
+
+For Dart, name, group, last line and "empty body" were compared as well; all 38,010 agree. The reference leaves out skipped tests in TypeScript, Kotlin and Swift, tests inside another test's body, Kotest styles TestGuard does not support, and TypeScript files the reference cannot read, mostly TSX. The verdict counts of the rescan above do not change: 6 Blockers and 2,129 notes. Bloc now counts 1,190 tests and Vue 4,012.
+
 ## Remaining limits and adoption risk
 
 - **Parse failures that are not defects.** All 7 `golang/go` failures are syntax newer than the native parser used by the build host's Go version accepts (bare composite-literal operands, generic methods). The scan remains `incomplete` (exit 2) and must be treated so.

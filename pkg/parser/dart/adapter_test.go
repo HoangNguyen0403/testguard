@@ -1,6 +1,7 @@
 package dart_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,159 @@ void main() {
 		t.Errorf("expected simple test to have assertions detected")
 	}
 }
+func TestCallScannerFindsDartTestForms(t *testing.T) {
+	tests := []struct {
+		name           string
+		source         string
+		wantName       string
+		wantScope      string
+		empty          bool
+		skipped        bool
+		dynamic        bool
+		wantCalls      []string
+		wantCount      int
+		wantKind       string
+		wantState      string
+		wantAssertions []string
+		wantRawBody    string
+		wantSeedBody   string
+		checkTable     bool
+		wantTable      string
+	}{
+		{name: "adjacent strings", source: `test('a ' 'b', () {})`, wantName: "a b", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "widgets adjacent strings and async body", source: `testWidgets('a ' "b $x", (tester) async { run(); })`, wantName: "a b $x", wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "named before callback", source: `test('a', skip: true, () {})`, wantName: "a", empty: true, skipped: true, wantCount: 1, wantKind: "unit"},
+		{name: "named callback between parameters", source: `test('a', timeout: t, () { run(); }, tags: 'x')`, wantName: "a", wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "named parameter before title", source: `test(skip: true, 'a', () {})`, wantName: "a", empty: true, skipped: true, wantCount: 1, wantKind: "unit"},
+		{name: "empty title", source: `test('', () {})`, wantName: "", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "raw title", source: `test(r'a $0', () { run(); })`, wantName: "a $0", wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "dynamic title", source: `test(name, () { run(); })`, wantName: "name", dynamic: true, wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "dynamic title expression", source: `test('a' + b, () { run(); })`, wantName: `'a' + b`, dynamic: true, wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "named callback expression", source: `test('a', shared)`, wantName: "a", wantCalls: []string{"shared"}, wantCount: 1, wantKind: "unit"},
+		{name: "table metadata uses fixed key order", source: `testWidgets('a', (tester) {}, testOn: 'browser', variant: 'mobile')`, wantName: "a", empty: true, wantCount: 1, wantKind: "unit", checkTable: true, wantTable: "variant: 'mobile', testOn: 'browser'"},
+		{name: "no table metadata", source: `test('a', () {})`, wantName: "a", empty: true, wantCount: 1, wantKind: "unit", checkTable: true},
+		{name: "conditional skip table metadata", source: `test('a', () {}, skip: isBrowser)`, wantName: "a", empty: true, wantCount: 1, wantKind: "unit", checkTable: true, wantTable: "skip: isBrowser"},
+		{name: "callback after leading comment", source: `test('a',
+ // see #1
+ () { run(); })`, wantName: "a", wantCalls: []string{"run"}, wantRawBody: "() { run(); }", wantCount: 1, wantKind: "unit"},
+		{name: "wrapped callback assertion", source: `test('a', wrap(() { expect(1, 1); }))`, wantName: "a", wantAssertions: []string{"expect"}, wantCount: 1, wantKind: "unit"},
+		{name: "wrapped callback calls", source: `test('a', wrap(() { run(); }))`, wantName: "a", wantCalls: []string{"wrap", "run"}, wantCount: 1, wantKind: "unit"},
+		{name: "qualified callback call", source: `test('a', Foo.shared)`, wantName: "a", wantCalls: []string{"Foo.shared"}, wantCount: 1, wantKind: "unit"},
+		{name: "ternary title with colon", source: `test(i < n ? 'a' : 'b', () { run(); })`, wantName: `i < n ? 'a' : 'b'`, dynamic: true, wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "string callback expression rejected", source: `test('a', 'callback')`, wantCount: 0},
+		{name: "generic callback literal", source: `test('a', <T, U>() { run(); })`, wantName: "a", wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
+		{name: "fakeAsync callback expression", source: `test('a', fakeAsync((async) { run(); }))`, wantName: "a", wantCalls: []string{"fakeAsync", "run"}, wantCount: 1, wantKind: "unit"},
+		{name: "method callback literal", source: `unit.test('a ' 'b', () {})`, wantName: "a b", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "dot callback dynamic title rejected", source: `Foo.test(name, () { run(); })`, wantCount: 0},
+		{name: "dot expression callback rejected", source: `Cache.test('dir', platform)`, wantCount: 0},
+		{name: "method group rejected", source: `match.group(1)`, wantCount: 0},
+		{name: "declared test function excludes dynamic call", source: `void test(Offset o, void Function() f) {} test(o, () { run(); })`, wantCount: 0},
+		{name: "bloc list state type", source: `blocTest<A, List<int>>('a', build: () => A())`, wantName: "a", wantCount: 1, wantKind: "bloc", wantState: "List<int>"},
+		{name: "bloc record state type", source: `blocTest<A, (int, String)>('a', build: () => A())`, wantName: "a", wantCount: 1, wantKind: "bloc", wantState: "(int, String)"},
+		{name: "bloc adjacent title", source: `blocTest<A, B>('a ' 'b', build: () => A())`, wantName: "a b", wantCount: 1, wantKind: "bloc", wantState: "B"},
+		{name: "bloc empty named value", source: `blocTest<A, B>('empty seed', seed:)`, wantName: "empty seed", wantCount: 1, wantKind: "bloc"},
+		{name: "dynamic group uses source title", source: `group(CartBloc, () { test('c', () {}); })`, wantName: "c", wantScope: "CartBloc", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "group adjacent strings", source: `group('a ' 'b', () { test('c', () {}); })`, wantName: "c", wantScope: "a b", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title before a space and comma", source: `t.test('x' , () {})`, wantName: "x", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title before a line break", source: "test('x'\n, () {})", wantName: "x", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title before a comment", source: `test('x' /* c */ , () {})`, wantName: "x", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "title split by a line comment", source: "test('a' // c\n'b' , () {})", wantName: "ab", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "group title split by a line comment", source: "t.group('g' // c\n, () { test('x', () {}); })", wantName: "x", wantScope: "g", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "dot group with expression title has no scope", source: `match.group(index, () { test('x', () {}); });`, wantName: "x", wantScope: "", empty: true, wantCount: 1, wantKind: "unit"},
+		{name: "blocTest expression title without build is no test", source: `blocTest(name, act: (b) => b.add(1));`, wantCount: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := dart.NewAdapter().LocateTests([]byte(tc.source), "scan_test.dart")
+			if err != nil {
+				t.Fatalf("LocateTests: %v", err)
+			}
+			if len(units) != tc.wantCount {
+				t.Fatalf("got %d units, want %d: %#v", len(units), tc.wantCount, units)
+			}
+			if tc.wantCount == 0 {
+				return
+			}
+			unit := units[0]
+			if unit.Name != tc.wantName || unit.Scope != tc.wantScope || unit.EmptyBody != tc.empty || unit.NeverRuns != tc.skipped {
+				t.Errorf("got name=%q scope=%q empty=%t skipped=%t", unit.Name, unit.Scope, unit.EmptyBody, unit.NeverRuns)
+			}
+			if (unit.Meta != nil && unit.Meta["title_dynamic"] == "true") != tc.dynamic {
+				t.Errorf("dynamic title metadata: %v", unit.Meta)
+			}
+			if tc.checkTable {
+				got := ""
+				if unit.Meta != nil {
+					got = unit.Meta["table"]
+				}
+				if got != tc.wantTable {
+					t.Errorf("table metadata=%q, want %q", got, tc.wantTable)
+				}
+			}
+			if unit.Kind != tc.wantKind {
+				t.Errorf("kind=%q, want %q", unit.Kind, tc.wantKind)
+			}
+			if tc.wantState != "" && (unit.Meta == nil || unit.Meta[dart.MetaBlocStateType] != tc.wantState) {
+				t.Errorf("state type metadata: %v", unit.Meta)
+			}
+			if !reflect.DeepEqual(unit.Calls, tc.wantCalls) {
+				t.Errorf("calls=%v, want %v", unit.Calls, tc.wantCalls)
+			}
+			if tc.wantAssertions != nil && !reflect.DeepEqual(unit.Assertions, tc.wantAssertions) {
+				t.Errorf("assertions=%v, want %v", unit.Assertions, tc.wantAssertions)
+			}
+			if tc.wantRawBody != "" && unit.RawBody != tc.wantRawBody {
+				t.Errorf("RawBody=%q, want %q", unit.RawBody, tc.wantRawBody)
+			}
+			if unit.SeedBody != tc.wantSeedBody {
+				t.Errorf("SeedBody=%q, want %q", unit.SeedBody, tc.wantSeedBody)
+			}
+		})
+	}
+}
+
+func TestDartCallScannerIgnoresUnmatchedGroup(t *testing.T) {
+	units, err := dart.NewAdapter().LocateTests([]byte(`group(/*`), "broken_test.dart")
+	if err != nil || len(units) != 0 {
+		t.Fatalf("got units=%v err=%v", units, err)
+	}
+}
+
+func TestDartCallScannerKeepsNestedCallsInsideTest(t *testing.T) {
+	units, err := dart.NewAdapter().LocateTests([]byte(`test('outer', () { test('inner', () {}); })`), "nested_test.dart")
+	if err != nil {
+		t.Fatalf("LocateTests: %v", err)
+	}
+	if len(units) != 1 || units[0].Name != "outer" {
+		t.Fatalf("got units %#v", units)
+	}
+}
+
+func TestDartCallScannerContinuesAfterUnmatchedNonTestCalls(t *testing.T) {
+	for _, source := range []string{
+		`group('broken', test('found', () {});`,
+		`blocTest<A, B>('broken', test('found', () {});`,
+	} {
+		units, err := dart.NewAdapter().LocateTests([]byte(source), "broken_test.dart")
+		if err != nil {
+			t.Fatalf("LocateTests(%q): %v", source, err)
+		}
+		if len(units) != 1 || units[0].Name != "found" {
+			t.Fatalf("LocateTests(%q) got %#v", source, units)
+		}
+	}
+}
+
+func TestBlocTestRawBodyStartsAfterTitleComma(t *testing.T) {
+	units, err := dart.NewAdapter().LocateTests([]byte(`blocTest<A, B>('title', build: () => A())`), "bloc_test.dart")
+	if err != nil || len(units) != 1 {
+		t.Fatalf("got units=%v err=%v", units, err)
+	}
+	if got := units[0].RawBody; got != "build: () => A()" {
+		t.Fatalf("RawBody=%q", got)
+	}
+}
+
 func TestDartAdapter_32kNestedCallsPerformance(t *testing.T) {
 	n := 32000
 	src := "void main() {" + strings.Repeat("f(", n) + "0" + strings.Repeat(")", n) + ";}"
@@ -251,8 +405,8 @@ void main() {
 	if err == nil {
 		t.Fatalf("expected error for unmatched callback brace, got nil")
 	}
-	if !strings.Contains(err.Error(), "unmatched brace") {
-		t.Errorf("expected error message mentioning unmatched brace, got %v", err)
+	if want := "malformed test callback: unmatched paren in broken_test.dart starting at line 3"; err.Error() != want {
+		t.Errorf("expected error %q, got %q", want, err.Error())
 	}
 }
 
@@ -986,17 +1140,17 @@ void main() {
 	}
 
 	expected := map[string][]string{
-		"anonymous robot assertion":                     {"receiver:AppStatusRobot.expectUnconfigured"},
-		"anonymous robot ordinary action":               nil,
+		"anonymous robot assertion":                      {"receiver:AppStatusRobot.expectUnconfigured"},
+		"anonymous robot ordinary action":                nil,
 		"anonymous robot method tearoff":                 nil,
-		"anonymous robot assertion in comment":          nil,
-		"anonymous robot assertion in string":           nil,
+		"anonymous robot assertion in comment":           nil,
+		"anonymous robot assertion in string":            nil,
 		"non robot receiver with assertion prefix":       nil,
 		"chained robot call":                             nil,
 		"private robot constructor":                      {"receiver:_WidgetRobot.expectReady"},
 		"qualified factory is not anonymous constructor": nil,
 		"cascade receiver is not anonymous constructor":  nil,
-		"constructor argument assertion is retained":    {"expect", "receiver:WidgetRobot.expectReady"},
+		"constructor argument assertion is retained":     {"expect", "receiver:WidgetRobot.expectReady"},
 	}
 	for _, unit := range units {
 		t.Run(unit.Name, func(t *testing.T) {

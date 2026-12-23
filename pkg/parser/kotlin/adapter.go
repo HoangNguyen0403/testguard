@@ -39,6 +39,9 @@ func (a *Adapter) IsGenerated(filePath string, header []byte) bool {
 // with an error so the caller reports a parse failure instead of a partial scan.
 func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit, error) {
 	src := string(source)
+	if strings.HasPrefix(src, "\xef\xbb\xbf") {
+		src = "   " + src[3:]
+	}
 	if err := validateLexicalStructure(src); err != nil {
 		return nil, err
 	}
@@ -397,7 +400,7 @@ func skipWhitespaceAndComments(src string, i int) int {
 }
 
 func isIdentStart(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80
 }
 
 func isIdentPart(c byte) bool {
@@ -563,67 +566,15 @@ func findMatchingBracket(src string, open int) int {
 	return -1
 }
 
-type scopeEntry struct {
-	name      string
-	braceOpen int
-}
-
 func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, helperMap map[string]bool, classes, skippedBlocks []sourceRange) []parser.TestUnit {
 	var units []parser.TestUnit
 	n := len(src)
-
-	var scopeStack []scopeEntry
 
 	for i := 0; i < n; {
 		next := skipCommentsAndStrings(src, i)
 		if next != i {
 			i = next
 			continue
-		}
-
-		// Check scope exit
-		if src[i] == '}' {
-			if len(scopeStack) > 0 && scopeStack[len(scopeStack)-1].braceOpen != -1 {
-				scopeStack = scopeStack[:len(scopeStack)-1]
-			}
-			i++
-			continue
-		}
-
-		// Check class declaration: class Foo, interface Foo, object Foo
-		if (strings.HasPrefix(src[i:], "class ") || strings.HasPrefix(src[i:], "object ") || strings.HasPrefix(src[i:], "interface ")) &&
-			(i == 0 || !isIdentPart(src[i-1])) {
-			// Find class name
-			var wordLen int
-			if src[i] == 'c' {
-				wordLen = 6
-			} else if src[i] == 'o' {
-				wordLen = 7
-			} else {
-				wordLen = 10
-			}
-			j := skipWhitespaceAndComments(src, i+wordLen)
-			_, className, endIdent := readIdent(src, j)
-			if className != "" {
-				// Find opening brace of class
-				k := endIdent
-				for k < n && src[k] != '{' && src[k] != ';' {
-					nextK := skipCommentsAndStrings(src, k)
-					if nextK != k {
-						k = nextK
-						continue
-					}
-					k++
-				}
-				if k < n && src[k] == '{' {
-					scopeStack = append(scopeStack, scopeEntry{
-						name:      className,
-						braceOpen: k,
-					})
-					i = k + 1
-					continue
-				}
-			}
 		}
 
 		// Check Kotest styles: test("..."), it("..."), should("...")
@@ -643,7 +594,8 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 			if j < n && src[j] == '(' {
 				closingParen := findMatchingParen(src, j)
 				if closingParen != -1 {
-					k := skipWhitespaceAndComments(src, closingParen+1)
+					k, configDisabled := skipKotestConfig(src, closingParen+1)
+					k = skipWhitespaceAndComments(src, k)
 					if k < n && src[k] == '{' {
 						closingBrace := findMatchingBrace(src, k)
 						if closingBrace != -1 {
@@ -666,7 +618,7 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 								calls = kotlinCalls(masked[k+1 : closingBrace])
 							}
 
-							scopeStr := buildScope(scopeStack)
+							scopeStr := kotlinScope(classes, i)
 							units = append(units, parser.TestUnit{
 								Name:       title,
 								FilePath:   filePath,
@@ -677,7 +629,7 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 								Assertions: assertions,
 								Scope:      scopeStr,
 								EmptyBody:  emptyBody,
-								NeverRuns:  strings.HasPrefix(title, "!") || inSkippedRange(i, skippedBlocks) || classNeverRuns(i, classes),
+								NeverRuns:  strings.HasPrefix(title, "!") || inSkippedRange(i, skippedBlocks) || configDisabled || classNeverRuns(i, classes),
 								Calls:      calls,
 							})
 
@@ -740,11 +692,9 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 					closeParen := findMatchingParen(src, m)
 					if closeParen != -1 {
 						p := skipWhitespaceAndComments(src, closeParen+1)
-						if p < n && src[p] == ':' {
-							p = skipTypeOrModifiers(src, p+1)
-						}
+						p = kotlinFunctionBodyMarker(src, p)
 
-						if p < n && src[p] == '{' {
+						if p >= 0 && p < n && src[p] == '{' {
 							closeBrace := findMatchingBrace(src, p)
 							if closeBrace != -1 {
 								if isTest && !isIgnored {
@@ -757,7 +707,7 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 									if len(assertions) == 0 {
 										calls = kotlinCalls(masked[p+1 : closeBrace])
 									}
-									scopeStr := buildScope(scopeStack)
+									scopeStr := kotlinScope(classes, funOffset)
 
 									meta := make(map[string]string)
 									if strings.Contains(src, "StandardTestDispatcher") {
@@ -785,7 +735,7 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 								i = closeBrace + 1
 								continue
 							}
-						} else if p < n && src[p] == '=' {
+						} else if p >= 0 && p < n && src[p] == '=' {
 							bodyStart, bodyEnd := expressionBodyBounds(src, p)
 							if isTest && !isIgnored {
 								body := src[bodyStart:bodyEnd]
@@ -797,7 +747,7 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 								if len(assertions) == 0 {
 									calls = kotlinCalls(masked[bodyStart:bodyEnd])
 								}
-								scopeStr := buildScope(scopeStack)
+								scopeStr := kotlinScope(classes, funOffset)
 
 								meta := make(map[string]string)
 								if strings.Contains(src, "StandardTestDispatcher") {
@@ -836,13 +786,13 @@ func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, he
 	return units
 }
 
-func buildScope(stack []scopeEntry) string {
-	if len(stack) == 0 {
-		return ""
-	}
+// kotlinScope returns the enclosing class names joined in source order.
+func kotlinScope(classes []sourceRange, offset int) string {
 	var names []string
-	for _, s := range stack {
-		names = append(names, s.name)
+	for _, class := range classes {
+		if offset > class.start && offset < class.end && class.name != "" {
+			names = append(names, class.name)
+		}
 	}
 	return strings.Join(names, " > ")
 }
@@ -1058,28 +1008,189 @@ func scanTypeArgumentList(src string, open int) (int, bool) {
 	return -1, false
 }
 
-func skipTypeOrModifiers(src string, start int) int {
+// skipKotlinType returns the offset after a Kotlin type, or start if no type begins there.
+func skipKotlinType(src string, start int) int {
+	var parseType func(int) (int, bool)
+	parseType = func(i int) (int, bool) {
+		i = skipWhitespaceAndComments(src, i)
+		for {
+			if i < len(src) && src[i] == '@' {
+				i = skipWhitespaceAndComments(src, skipKotlinAnnotation(src, i))
+				continue
+			}
+			word, _, end := readIdent(src, i)
+			if word == "suspend" {
+				i = skipWhitespaceAndComments(src, end)
+				continue
+			}
+			break
+		}
+		startType := i
+		if i < len(src) && src[i] == '(' {
+			end := findMatchingParen(src, i)
+			if end < 0 {
+				return startType, false
+			}
+			i = end + 1
+		} else {
+			_, _, end := readIdent(src, i)
+			if end == i {
+				return startType, false
+			}
+			i = end
+			for {
+				i = skipWhitespaceAndComments(src, i)
+				if i < len(src) && src[i] == '<' {
+					end, ok := scanTypeArgumentList(src, i)
+					if !ok {
+						return startType, false
+					}
+					i = end + 1
+					continue
+				}
+				if i < len(src) && src[i] == '.' {
+					next := skipWhitespaceAndComments(src, i+1)
+					if next < len(src) && src[next] == '(' {
+						end := findMatchingParen(src, next)
+						if end < 0 {
+							return startType, false
+						}
+						i = end + 1
+						break
+					}
+					_, _, end = readIdent(src, next)
+					if end == next {
+						return startType, false
+					}
+					i = end
+					continue
+				}
+				break
+			}
+		}
+		i = skipWhitespaceAndComments(src, i)
+		for i < len(src) && src[i] == '?' {
+			i = skipWhitespaceAndComments(src, i+1)
+		}
+		if i+1 < len(src) && src[i] == '-' && src[i+1] == '>' {
+			end, ok := parseType(i + 2)
+			if !ok {
+				return startType, false
+			}
+			i = end
+		}
+		return i, true
+	}
+	end, ok := parseType(start)
+	if !ok {
+		return start
+	}
+	return end
+}
+
+// skipKotlinWhereClause reads a where-constraint list.
+func skipKotlinWhereClause(src string, start int) int {
+	i := skipWhitespaceAndComments(src, start)
+	word, _, end := readIdent(src, i)
+	if word != "where" {
+		return start
+	}
+	i = skipWhitespaceAndComments(src, end)
+	for {
+		_, _, paramEnd := readIdent(src, i)
+		if paramEnd == i {
+			return -1
+		}
+		i = skipWhitespaceAndComments(src, paramEnd)
+		if i >= len(src) || src[i] != ':' {
+			return -1
+		}
+		typeStart := skipWhitespaceAndComments(src, i+1)
+		i = skipKotlinType(src, typeStart)
+		if i == typeStart {
+			return -1
+		}
+		i = skipWhitespaceAndComments(src, i)
+		if i < len(src) && src[i] == ',' {
+			i = skipWhitespaceAndComments(src, i+1)
+			continue
+		}
+		return i
+	}
+}
+
+// skipKotlinDelegationExpression reads the expression behind a delegated
+// supertype. Kotlin never reads a brace there as a lambda, so the first brace
+// outside brackets starts the class body. A line break ends it unless the next
+// token is a brace, a comma, or a continuation operator.
+func skipKotlinDelegationExpression(src string, start int) int {
 	n := len(src)
-	i := start
+	i := skipWhitespaceAndComments(src, start)
+	if i >= n {
+		return start
+	}
 	for i < n {
-		next := skipCommentsAndStrings(src, i)
-		if next != i {
+		if next := skipCommentsAndStrings(src, i); next != i {
 			i = next
 			continue
 		}
-		if src[i] == '{' || src[i] == '=' {
+		switch src[i] {
+		case '{', ',', ';', ')', ']', '}':
+			return i
+		case '(', '[':
+			end := matchingDelimiter(src, i)
+			if end < 0 {
+				return start
+			}
+			i = end + 1
+			continue
+		case '<':
+			if end, ok := scanTypeArgumentList(src, i); ok {
+				i = end + 1
+				continue
+			}
+		case '\n':
+			next := skipWhitespaceAndComments(src, i+1)
+			if next < n && (src[next] == '{' || src[next] == ',' || continuesExpression(src, next)) {
+				i = next
+				continue
+			}
 			return i
 		}
 		i++
 	}
-	return i
+	return n
 }
 
-// expressionBodyBounds returns the range of the expression body that follows
-// the '=' at eq. start is the first non-space byte of the expression; end is
-// just past the first block in the expression, or the offset of its line break
-// when the expression has no block. The line-break bound is what stops the scan
-// from reading a later declaration's body as this expression's body.
+// kotlinFunctionBodyMarker finds a body marker after a function signature.
+func kotlinFunctionBodyMarker(src string, start int) int {
+	i := skipWhitespaceAndComments(src, start)
+	if i < len(src) && src[i] == ':' {
+		typeStart := skipWhitespaceAndComments(src, i+1)
+		i = skipKotlinType(src, typeStart)
+		if i == typeStart {
+			return -1
+		}
+	}
+	i = skipWhitespaceAndComments(src, i)
+	if word, _, _ := readIdent(src, i); word == "where" {
+		i = skipKotlinWhereClause(src, i)
+		if i < 0 {
+			return -1
+		}
+	}
+	i = skipWhitespaceAndComments(src, i)
+	if i < len(src) && (src[i] == '{' || src[i] == '=') {
+		return i
+	}
+	return -1
+}
+
+// expressionBodyBounds returns the range of an expression body. Parenthesized,
+// bracketed, and braced expressions are skipped whole, so a trailing lambda
+// does not end the body. A line break ends it unless the next token is a
+// continuation operator or the words catch, finally, or else. A semicolon or a
+// closing bracket that closes nothing opened inside ends it too.
 func expressionBodyBounds(src string, eq int) (start, end int) {
 	n := len(src)
 	start = skipWhitespaceAndComments(src, eq+1)
@@ -1089,17 +1200,67 @@ func expressionBodyBounds(src string, eq int) (start, end int) {
 			q = next
 			continue
 		}
-		if src[q] == '{' {
-			if closeBrace := findMatchingBrace(src, q); closeBrace != -1 {
-				return start, closeBrace + 1
+		switch src[q] {
+		case '(', '[', '{':
+			if end := matchingDelimiter(src, q); end >= 0 {
+				q = end + 1
+				continue
 			}
-		}
-		if src[q] == '\n' {
+			return start, q
+		case ';', ')', ']':
+			return start, q
+		case '}':
+			return start, trimTrailingSpace(src, start, q)
+		case '\n':
+			next := skipWhitespaceAndComments(src, q+1)
+			if next < n && continuesExpression(src, next) {
+				q = next
+				continue
+			}
 			return start, q
 		}
 		q++
 	}
 	return start, n
+}
+
+// matchingDelimiter returns the index of the bracket that closes the one at
+// open, or -1 when it is unmatched.
+func matchingDelimiter(src string, open int) int {
+	switch src[open] {
+	case '(':
+		return findMatchingParen(src, open)
+	case '[':
+		return findMatchingBracket(src, open)
+	default:
+		return findMatchingBrace(src, open)
+	}
+}
+
+// trimTrailingSpace returns end with trailing white space removed, never
+// reaching back below start.
+func trimTrailingSpace(src string, start, end int) int {
+	for end > start && (src[end-1] == ' ' || src[end-1] == '\t' || src[end-1] == '\r' || src[end-1] == '\n') {
+		end--
+	}
+	return end
+}
+
+// continuesExpression reports whether the token at i continues an expression
+// across a line break: a member access, an elvis operator, or a block suffix.
+func continuesExpression(src string, i int) bool {
+	if src[i] == '.' || strings.HasPrefix(src[i:], "?.") || strings.HasPrefix(src[i:], "?:") {
+		return true
+	}
+	if !isIdentStart(src[i]) {
+		return false
+	}
+	_, name, _ := readIdent(src, i)
+	switch name {
+	case "catch", "finally", "else":
+		return true
+	}
+	return false
 }
 
 // extractAssertions scans a Kotlin test body and returns matching assertions.
@@ -1295,10 +1456,8 @@ func findAssertingHelpers(src, masked string) map[string]bool {
 					closeParen := findMatchingParen(src, m)
 					if closeParen != -1 {
 						p := skipWhitespaceAndComments(src, closeParen+1)
-						if p < n && src[p] == ':' {
-							p = skipTypeOrModifiers(src, p+1)
-						}
-						if p < n && src[p] == '{' {
+						p = kotlinFunctionBodyMarker(src, p)
+						if p >= 0 && p < n && src[p] == '{' {
 							closeBrace := findMatchingBrace(src, p)
 							if closeBrace != -1 {
 								body := src[p+1 : closeBrace]
@@ -1309,7 +1468,7 @@ func findAssertingHelpers(src, masked string) map[string]bool {
 								i = closeBrace + 1
 								continue
 							}
-						} else if p < n && src[p] == '=' {
+						} else if p >= 0 && p < n && src[p] == '=' {
 							bodyStart, bodyEnd := expressionBodyBounds(src, p)
 							if bodyEnd > bodyStart {
 								as := extractAssertions(src[bodyStart:bodyEnd], nil, false)

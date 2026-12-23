@@ -177,6 +177,51 @@ func TestLocateTestsNeverRuns(t *testing.T) {
 			want:   true,
 		},
 		{
+			name:   "skip true before a line comment",
+			source: "void main() {\n  test('a', () {}, skip: true // see #12\n  );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "skip string before a block comment",
+			source: "void main() {\n  test('a', () {}, skip: 'why' /* later */ );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "skip true followed by a space",
+			source: "void main() {\n  test('a', () {}, skip: true );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "skip string before a line break",
+			source: "void main() {\n  test('a', () {}, skip: 'why'\n  );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "skip literals split by comments",
+			source: "void main() {\n  test('a', () {}, skip: 'a ' /* x */ 'b' /* y */ , );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "skipped group with a trailing line comment",
+			source: "void main() {\n  group('g', () { test('a', () {}); }, skip: true // x\n  );\n}\n",
+			want:   true,
+		},
+		{
+			name:   "skip false before a line comment",
+			source: "void main() {\n  test('a', () { render(); }, skip: false // no\n  );\n}\n",
+			want:   false,
+		},
+		{
+			name:   "skip identifier with true prefix",
+			source: "void main() {\n  test('a', () { render(); }, skip: trueOnWeb );\n}\n",
+			want:   false,
+		},
+		{
+			name:   "skip ternary",
+			source: "void main() {\n  test('a', () { render(); }, skip: onWeb ? 'web' : null );\n}\n",
+			want:   false,
+		},
+		{
 			name:   "d7 comment disguising skip",
 			source: "void main() {\n  test('d7', () { render(); }, /* skip: true */ tags: 'x');\n}\n",
 			want:   false,

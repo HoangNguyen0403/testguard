@@ -241,8 +241,7 @@ Swift discovery treats every `@Test`-attributed function as a test, including st
 
 Known limits:
 - A TypeScript group whose body calls `test.skip()` still counts as running.
-- Dart does not discover a test when its callback is passed by name or its title is several adjacent string literals, a common form for long titles.
-- Kotlin and Swift test function names with non-ASCII letters are not discovered unless the name is in backticks.
+- Kotest is covered for `test`, `it` and `should`. String specs, `then`, `scenario` and `expect` are not discovered.
 - `blocTest` units are not checked by this rule.
 
 ### Static Heuristic Limits (No Mutation Execution)
@@ -269,6 +268,7 @@ absences below are deliberate, reviewed misses rather than guarantees.
   `specify` declare a test when the title argument is a string/backtick literal, an identifier, a member
   expression (`c.name`), a call expression, a concatenation, or a template literal, and a function literal
   (`=>` or `function`) is supplied as the callback (second argument, or last after an options object/timeout).
+  Type arguments may stand after any part of the call, as in `it.each<Case>(...)(...)`.
   Local/shadowed `test`/`fit` functions, a `fit` utility bound by
   `import`/`require`, unknown members (`test.foo(...)`), hooks, `test.use`, `test.setTimeout` and
   function/method declarations are not tests; Playwright `test.fail('title', fn)` is not discovered
@@ -292,7 +292,7 @@ absences below are deliberate, reviewed misses rather than guarantees.
 - **`GUARD-UNIV-FOCUS` follows literal-title `fit` only.** A dynamic `fit(name, fn)` call (for example inside
   a `forEach`) is discovered as one analysable test but does not receive the focus warning. Minor recall gap,
   deliberately not expanded in this pass.
-- **Dart arrow-body tests are discovered.** Single-expression arrow callbacks (`test('x', () => expect(...));`, `testWidgets('y', (tester) => expect(...));`) are discovered as complete test units with their expression body and assertions parsed. Generic assertions (`verify<Future<Map<String, dynamic>>>`) are supported without premature angle-bracket truncation.
+- **Dart test calls are read as a whole.** `test`, `testWidgets` and `blocTest` are discovered with a title of one or more strings or an expression, with named arguments in any place, and with a block, an arrow body, a function passed by name or a wrapped function as callback. With an expression as title, only a function literal counts as callback. Calls inside the body of another test are not tests of their own.
 - **`GUARD-UNIV-TAUTOLOGY` inspects assert/require selectors in Go.** A bare `if got != got` comparison is
   not reported. Dart literal operands are compared as plain literals; Kotlin/Swift member paths follow the
   same-operand comparison with no invocation, so `a.id` versus `b.id` is not a tautology.

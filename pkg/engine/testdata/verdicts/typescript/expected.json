@@ -1,5 +1,5 @@
 {
-  "analyzed_tests": 31,
+  "analyzed_tests": 33,
   "cases": [
     {"path":"cases.test.ts","line":1,"kind":"empty","verdict":"empty_test"},
     {"path":"cases.test.ts","line":2,"kind":"empty","verdict":"empty_test"},
@@ -31,6 +31,8 @@
     {"path":"cases.test.ts","line":30,"kind":"note","verdict":"no_check_found","calls":["compute"]},
     {"path":"cases.test.ts","line":31,"kind":"skipped","verdict":"none"},
     {"path":"cases.test.ts","line":32,"kind":"skipped","verdict":"none"},
+    {"path":"cases.test.ts","line":33,"kind":"empty","verdict":"empty_test"},
+    {"path":"cases.test.ts","line":34,"kind":"note","verdict":"no_check_found","calls":["render"]},
     {"path":"vue-transition.test.ts","line":4,"kind":"note","verdict":"no_check_found","calls":["runTestWithElements"]},
     {"path":"vue-computed.test.ts","line":3,"kind":"note","verdict":"no_check_found","calls":["ref","computed"]}
   ]

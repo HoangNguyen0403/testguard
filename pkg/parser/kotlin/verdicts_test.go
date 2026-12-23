@@ -750,6 +750,200 @@ class MySpec : FunSpec({
 // TestKotlinAdapter_Calls pins the listing rule: calls appear once each in
 // source order, literals and expression-only words are not calls, and a test
 // with a recognised check keeps its calls empty.
+func TestKotlinHeadersAndUnicode(t *testing.T) {
+	tests := []struct {
+		name, source, scope string
+		found               bool
+	}{
+		{"data primary", "data class D(val i: Int)\n@Test fun a() {}", "", true},
+		{"private class", "private class D(val i: Int)\n@Test fun a() {}", "", true},
+		{"superclass", "class D : IllegalStateException()\n@Test fun a() {}", "", true},
+		{"generic supers", "class D<T : Any>(val t: T) : Base<T>(t), Iface\n@Test fun a() {}", "", true},
+		{"constructor annotation", "class D @Inject constructor(val a: Int)\n@Test fun a() {}", "", true},
+		{"delegation", "class D(val a: Foo) : Iface by a\n@Test fun a() {}", "", true},
+		{"where", "class D<T> where T : Any\n@Test fun a() {}", "", true},
+		{"object", "object D\n@Test fun a() {}", "", true},
+		{"object super", "object D : Base()\n@Test fun a() {}", "", true},
+		{"interface", "interface D\n@Test fun a() {}", "", true},
+		{"annotation class", "annotation class D\n@Test fun a() {}", "", true},
+		{"lambda default", "class D(val f: (Int) -> Unit = { println(it) })\n@Test fun a() {}", "", true},
+		{"constructor body", "class D @Inject constructor(val a: Int) : Base(a) { @Test fun a() {} }", "D", true},
+		{"delegated body", "class D(val a: Foo) : Iface by a { @Test fun a() {} }", "D", true},
+		{"generic where body", "class D<T>(t: T) : Base<T>(t) where T : Any, T : Comparable<T> { @Test fun a() {} }", "D", true},
+		{"fun interface body", "fun interface D { @Test fun a() {} }", "D", true},
+		{"enum body", "enum class D(val x: Int) { A(1) { override fun f() = 1 }; @Test fun a() {} }", "D", true},
+		{"disabled annotation not on following", "@Disabled data class D(val i: Int)\n@Test fun a() {}", "", true},
+		{"lazy closure retains scope", "class D { val x by lazy { load() }\n@Test fun a() {} }", "D", true},
+		{"expression after class is not body", "class D\n@Test fun a() = runTest {}", "", true},
+		{"nested assertion lambda expression", "class D { @Test fun a() = withVirtualTimeSource { runTest { assertFailsWith<CancellationException> { delayChannel.tryReceive().getOrThrow() } } } }", "D", true},
+		{"bodyless interface method return type", "interface S { fun call(): String\n@Test fun after() {} }", "S", true},
+		{"bodyless abstract function arrow return", "abstract class U { abstract fun f(): (Int) -> Unit\n@Test fun after() {} }", "U", true},
+		{"bodyless generic function return", "interface T { fun one(): Map<String, (Int) -> Unit>\nval two: Int\nfun three()\n@Test fun after() {} }", "T", true},
+		{"top-level nullable return", "abstract fun f(): Foo?\n@Test fun after() {}", "", true},
+		{"bodyless enum member in ticker shape", "class TickerChannelCommonTest { enum class Channel { A { override fun invoke() = ticker() }; abstract fun invoke(): ReceiveChannel<Unit> }\n@Test fun after() {} }", "TickerChannelCommonTest", true},
+		{"delegated supertype calls before comma", "class D : Iface by Foo(a, b), Other { @Test fun a() {} }", "D", true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			units := locate(t, tc.source)
+			if (len(units) == 1) != tc.found {
+				t.Fatalf("units=%+v, want found=%v", units, tc.found)
+			}
+			if tc.found && units[0].Scope != tc.scope {
+				t.Errorf("scope=%q, want %q", units[0].Scope, tc.scope)
+			}
+		})
+	}
+}
+
+func TestKotlinMultilineExpressionBounds(t *testing.T) {
+	cases := []struct {
+		name       string
+		source     string
+		wantNames  []string
+		wantChecks []int
+		wantRaw    []string
+	}{
+		{
+			name:       "parenthesized arguments before a trailing lambda",
+			source:     "@Test fun a() = runTest(\n timeout = 10,\n) { assertEquals(1, x) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "dot continues on the next line",
+			source:     "@Test fun a() = foo\n .bar { assertEquals(1, x) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "elvis continues on the next line",
+			source:     "@Test fun a() = foo\n ?: assertEquals(1, x)",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "semicolon ends the expression",
+			source:     "fun a() = 1; @Test fun b() {}",
+			wantNames:  []string{"b"},
+			wantChecks: []int{0},
+		},
+		{
+			name:       "class body closes the expression",
+			source:     "class A { @Test fun a() = render() }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{0},
+			wantRaw:    []string{"render()"},
+		},
+		{
+			name:       "chained calls after a scenario",
+			source:     "@Test fun a() = scenario(1)\n .given { it }\n .then { assertEquals(1, it) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "one-line try catch",
+			source:     "@Test fun b() = try { run() } catch (e: Exception) { assertEquals(\"x\", e.message) }",
+			wantNames:  []string{"b"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "shouldBe after a block",
+			source:     "@Test fun c() = runBlocking { load() } shouldBe 1",
+			wantNames:  []string{"c"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "catch continues on the next line",
+			source:     "@Test fun a() = try { run() }\ncatch (e: Exception) { assertEquals(1, 1) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "next test starts a new expression",
+			source:     "@Test fun a() = runTest { render() }\n@Test fun next() { assertEquals(1, 1) }",
+			wantNames:  []string{"a", "next"},
+			wantChecks: []int{0, 1},
+			wantRaw:    []string{"runTest { render() }"},
+		},
+		{
+			name:       "elsewhere is not else",
+			source:     "class A {\n @Test fun a() = runTest { render() }\n elsewhere()\n}",
+			wantNames:  []string{"a"},
+			wantChecks: []int{0},
+			wantRaw:    []string{"runTest { render() }"},
+		},
+		{
+			name:       "one-line class with a block body",
+			source:     "class A { @Test fun a() = runTest { render() } }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{0},
+			wantRaw:    []string{"runTest { render() }"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units := locate(t, tc.source)
+			var names []string
+			for _, u := range units {
+				names = append(names, u.Name)
+			}
+			if strings.Join(names, ",") != strings.Join(tc.wantNames, ",") {
+				t.Fatalf("units=%+v", units)
+			}
+			for i, u := range units {
+				if tc.wantChecks[i] == 1 && len(u.Assertions) == 0 {
+					t.Errorf("unit %q: missing assertion in %+v", u.Name, u)
+				}
+				if tc.wantChecks[i] == 0 && len(u.Assertions) != 0 {
+					t.Errorf("unit %q: unexpected assertions %v", u.Name, u.Assertions)
+				}
+				if i < len(tc.wantRaw) && tc.wantRaw[i] != "" && u.RawBody != tc.wantRaw[i] {
+					t.Errorf("unit %q: RawBody=%q, want %q", u.Name, u.RawBody, tc.wantRaw[i])
+				}
+			}
+		})
+	}
+}
+
+func TestKotlinKotestConfig(t *testing.T) {
+	for _, tc := range []struct {
+		source        string
+		wantNeverRuns bool
+		wantEmpty     bool
+	}{
+		{`test("a").config(timeout = 2.seconds) {}`, false, true},
+		{`test("a").config(enabled = false) {}`, true, true},
+		{`it("a").config(enabledIf = { x }) { run() }`, false, false},
+		{"should(\"a\") // config follows\n .config(timeout = 2.seconds) {}", false, true},
+	} {
+		units := locate(t, tc.source)
+		if len(units) != 1 || units[0].NeverRuns != tc.wantNeverRuns || units[0].EmptyBody != tc.wantEmpty {
+			t.Errorf("%q: units=%+v", tc.source, units)
+		}
+	}
+}
+
+func TestKotlinUnicodeAndBOM(t *testing.T) {
+	for _, source := range []string{
+		"@Test fun größeIstRichtig() { prüfe() }; fun prüfe() { assertTrue(true) }",
+		"@Test fun тест() {}",
+		"\ufeffclass GrößeTests { @Test fun a() {} }",
+		"\ufeff@Test fun größeIstRichtig() {}",
+	} {
+		units := locate(t, source)
+		if len(units) != 1 {
+			t.Fatalf("source %q: units=%+v", source, units)
+		}
+		if strings.Contains(source, "prüfe()") && len(units[0].Assertions) == 0 {
+			t.Errorf("unicode helper was not recognized: %+v", units[0])
+		}
+		if strings.Contains(source, "class GrößeTests") && units[0].Scope != "GrößeTests" {
+			t.Errorf("unicode class scope=%q", units[0].Scope)
+		}
+	}
+}
+
 func TestKotlinAdapter_Calls(t *testing.T) {
 	cases := []struct {
 		name      string

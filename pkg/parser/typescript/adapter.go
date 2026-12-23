@@ -108,11 +108,13 @@ func (m tokenMatcher) closing(openIdx int) int {
 // operand first, as it.each([...]) and it.skipIf(cond) do.
 var testCallModifiers = map[string]bool{
 	"each":       true,
+	"for":        true,
 	"skipIf":     true,
 	"runIf":      true,
 	"if":         true,
 	"only":       false,
 	"fails":      false,
+	"failing":    false,
 	"concurrent": false,
 	"sequential": false,
 	"serial":     false,
@@ -135,40 +137,74 @@ var testCallNonDeclarations = map[string]bool{
 // callable and its title. `configure` is deliberately absent: it configures a
 // suite rather than opening one.
 var scopeCallModifiers = map[string]bool{
-	"each": true, "only": false, "skip": false, "todo": false, "fixme": false,
+	"each": true, "for": true, "skipIf": true, "runIf": true, "if": true,
+	"only": false, "skip": false, "todo": false, "fixme": false,
 	"concurrent": false, "sequential": false, "serial": false, "parallel": false,
 	"retries": false,
 }
 
-// callArgs walks the members chained on the callable at root and returns the
-// index of the token opening its title argument list.
-func callArgs(tokens []Token, root int, modifiers map[string]bool, rejected map[string]bool, matcher tokenMatcher) (int, bool) {
-	curr := root + 1
-	for curr+1 < len(tokens) && (tokens[curr].Value == "." || tokens[curr].Value == "?.") {
+// callArgs walks callable modifiers and returns the title argument list index
+// plus token ranges for operands consumed by table and condition modifiers.
+func callArgs(tokens []Token, root int, modifiers map[string]bool, rejected map[string]bool, matcher tokenMatcher) (int, bool, []tokenRange) {
+	curr, ok := skipTypeArguments(tokens, root+1, matcher)
+	var operands []tokenRange
+	for ok && curr+1 < len(tokens) && (tokens[curr].Value == "." || tokens[curr].Value == "?.") {
 		member := tokens[curr+1]
 		if member.Type != TokenIdent && member.Type != TokenKeyword {
-			return -1, false
+			return -1, false, nil
 		}
 		if rejected[member.Value] {
-			return -1, false
+			return -1, false, nil
 		}
 		takesOperand, allowed := modifiers[member.Value]
 		if !allowed {
-			return -1, false
+			return -1, false, nil
 		}
-		curr += 2
-		if takesOperand {
-			next, ok := skipModifierOperand(tokens, curr, matcher)
-			if !ok {
-				return -1, false
+		curr, ok = skipTypeArguments(tokens, curr+2, matcher)
+		if ok && takesOperand {
+			operandStart := curr
+			curr, ok = skipModifierOperand(tokens, curr, matcher)
+			if ok {
+				operands = append(operands, tokenRange{start: operandStart, end: curr - 1})
+				curr, ok = skipTypeArguments(tokens, curr, matcher)
 			}
-			curr = next
 		}
 	}
-	if curr < len(tokens) && tokens[curr].Value == "(" {
+	if ok && curr < len(tokens) && tokens[curr].Value == "(" {
+		return curr, true, operands
+	}
+	return -1, false, nil
+}
+
+// skipTypeArguments advances past a balanced TypeScript type-argument list.
+func skipTypeArguments(tokens []Token, curr int, matcher tokenMatcher) (int, bool) {
+	if curr >= len(tokens) {
+		return 0, false
+	}
+	if tokens[curr].Value != "<" {
 		return curr, true
 	}
-	return -1, false
+	depth := 0
+	for i := curr; i < len(tokens); i++ {
+		switch tokens[i].Value {
+		case "<":
+			depth++
+		case ">":
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		case ";", ")", "]", "}":
+			return 0, false
+		case "(", "[", "{":
+			close := matcher.closing(i)
+			if close == -1 {
+				return 0, false
+			}
+			i = close
+		}
+	}
+	return 0, false
 }
 
 // skipModifierOperand advances past the operand of a curried modifier: an
@@ -278,6 +314,9 @@ func topLevelArgCommas(tokens []Token, openIdx, closeIdx int) []int {
 // argument is a function literal. test(1, 2) and fit([1, 2]) stay rejected.
 func dynamicTitleCallback(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher) (int, bool) {
 	commas := topLevelArgCommas(tokens, openIdx, closeIdx)
+	if len(commas) > 0 && commas[len(commas)-1]+1 == closeIdx {
+		commas = commas[:len(commas)-1]
+	}
 	if len(commas) == 0 {
 		return -1, false
 	}
@@ -448,13 +487,14 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 
 		// Check for describe / context / suite / test.describe scopes
 		if scopeIdx, ok := scopeRootIndex(tokens, i, n, tok, prevTokVal); ok {
-			openIdx, isCall := callArgs(tokens, scopeIdx, scopeCallModifiers, nil, matcher)
+			openIdx, isCall, _ := callArgs(tokens, scopeIdx, scopeCallModifiers, nil, matcher)
 			closeParen := -1
 			if isCall {
 				closeParen = matcher.closing(openIdx)
 			}
-			// `describe(args) {` is a method definition, not a scope.
-			if closeParen != -1 && (closeParen+1 >= n || tokens[closeParen+1].Value != "{") {
+			// A method's parameter list cannot begin with a title literal.
+			titleIsLiteral := openIdx+1 < n && isTitleLiteral(tokens[openIdx+1])
+			if closeParen != -1 && ((closeParen+1 >= n || tokens[closeParen+1].Value != "{") || titleIsLiteral) {
 				titleIdx := openIdx + 1
 				if titleIdx < closeParen {
 					title := unquoteArg(src, tokens[titleIdx])
@@ -479,7 +519,7 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			if prevTokVal == "." || prevTokVal == "?." || prevTokVal == "function" {
 				continue
 			}
-			openIdx, ok := callArgs(tokens, i, testCallModifiers, testCallNonDeclarations, matcher)
+			openIdx, ok, tableOperands := callArgs(tokens, i, testCallModifiers, testCallNonDeclarations, matcher)
 			if !ok {
 				continue
 			}
@@ -487,8 +527,9 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			if closeParen == -1 {
 				continue
 			}
-			// `name(args) {` is an object-literal or class method, not a call.
-			if closeParen+1 < n && tokens[closeParen+1].Value == "{" {
+			// A method's parameter list cannot begin with a title literal.
+			if closeParen+1 < n && tokens[closeParen+1].Value == "{" &&
+				(openIdx+1 >= n || !isTitleLiteral(tokens[openIdx+1])) {
 				continue
 			}
 			titleIdx := openIdx + 1
@@ -561,6 +602,15 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			name := unquoteArg(src, tokens[titleIdx])
 			meta := map[string]string{
 				"body_start_line": strconv.Itoa(bodyStartLine(src, tokens, commaIdx, bodyEndOffset)),
+			}
+			if len(tableOperands) > 0 {
+				var table strings.Builder
+				for _, operand := range tableOperands {
+					start, end := tokens[operand.start], tokens[operand.end]
+					table.WriteString(src[start.Offset : end.Offset+len(end.Value)])
+				}
+				// Keep table inputs in metadata so clone detection distinguishes curried test cases.
+				meta["table"] = table.String()
 			}
 			if dynamicTitle {
 				// Original title-expression source, not an evaluated value.

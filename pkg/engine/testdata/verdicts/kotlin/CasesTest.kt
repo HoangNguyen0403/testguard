@@ -115,3 +115,12 @@ class AnnotationCommentsTest {
     @Test // GH-123
     fun k4() { render() }
 }
+
+class BodylessKotlinTest(val i: Int)
+@Test fun emptyAfterBodylessClass() {}
+@Test fun größeIstRichtig() { prüfe() }
+fun prüfe() { render() }
+
+class ConfigSpec : FunSpec({
+    test("disabled config").config(enabled = false) {}
+})

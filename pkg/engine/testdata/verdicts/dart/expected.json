@@ -1,5 +1,5 @@
 {
-  "analyzed_tests": 23,
+  "analyzed_tests": 27,
   "cases": [
     {"path":"cases_test.dart","line":2,"kind":"empty","verdict":"empty_test"},
     {"path":"cases_test.dart","line":3,"kind":"empty","verdict":"empty_test"},
@@ -21,9 +21,12 @@
     {"path":"cases_test.dart","line":45,"kind":"expression_body","verdict":"no_check_found","calls":["render"]},
     {"path":"cases_test.dart","line":46,"kind":"note","verdict":"no_check_found","calls":["tester.pumpWidget"]},
     {"path":"bloc_observer_excerpt_test.dart","line":4,"kind":"note","verdict":"no_check_found","calls":["DefaultBlocObserver"]},
-    {"path":"cases_test.dart","line":49,"kind":"callback_by_name","verdict":"none","discovered":false},
+    {"path":"cases_test.dart","line":49,"kind":"callback_by_name","verdict":"no_check_found","calls":["shared"]},
     {"path":"cases_test.dart","line":50,"kind":"skipped","verdict":"none"},
     {"path":"cases_test.dart","line":54,"kind":"skipped","verdict":"none"},
+    {"path":"cases_test.dart","line":58,"kind":"note","verdict":"no_check_found","calls":["shared"]},
+    {"path":"cases_test.dart","line":59,"kind":"skipped","verdict":"none"},
+    {"path":"cases_test.dart","line":60,"kind":"empty","verdict":"empty_test"},
     {"path":"library_skip_test.dart","line":5,"kind":"skipped","verdict":"none"}
   ]
 }

@@ -113,3 +113,5 @@ extension Top.Sub { @Test func s6() {} }
 
 protocol IntegrationTests {}
 class Fake: IntegrationTests { func testA() {} }
+
+@Test func testGrößeIstRichtig() { render() }
