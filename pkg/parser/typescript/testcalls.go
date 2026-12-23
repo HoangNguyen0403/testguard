@@ -21,6 +21,12 @@ var neverOwnNames = map[string]bool{
 	"beforeAll": true, "afterAll": true, "step": true,
 }
 
+// hookNames lists the hooks: what runs in one declares no test.
+var hookNames = map[string]bool{
+	"before": true, "after": true, "beforeEach": true, "afterEach": true,
+	"beforeAll": true, "afterAll": true,
+}
+
 // ownNameSet maps a local name the file uses like it/test to whether the file
 // shows its definition — an extend or mergeTests chain, or test/it imported
 // under another name. A name shown only by one of its calls is uncertain.
@@ -267,7 +273,7 @@ func parseTestCall(tokens []Token, nameIdx int, own bool, matcher tokenMatcher) 
 			return call, false
 		}
 		args := argumentsAfterTitle(tokens, matcher, call.openIdx, call.closeIdx, call.commaIdx)
-		if _, ok := findCallback(tokens, args, matcher); !ok {
+		if !holdsFunction(tokens, args, matcher) {
 			return call, false
 		}
 	}
@@ -285,15 +291,39 @@ func titleCallShape(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher)
 	if len(commas) == 0 || commas[0]+1 >= closeIdx {
 		return false
 	}
-	args := argumentsAfterTitle(tokens, matcher, openIdx, closeIdx, commas[0])
-	_, ok := findCallback(tokens, args, matcher)
-	return ok
+	return holdsFunction(tokens, argumentsAfterTitle(tokens, matcher, openIdx, closeIdx, commas[0]), matcher)
+}
+
+// holdsFunction reports whether an argument is a function literal, or a call
+// whose first argument is one, as in Effect.fnUntraced(function* () { ... }).
+func holdsFunction(tokens []Token, args []argRange, matcher tokenMatcher) bool {
+	for _, arg := range args {
+		if isFunctionLiteralAt(tokens, arg.start, arg.end, matcher) {
+			return true
+		}
+		if tokens[arg.start].Type != TokenIdent {
+			continue
+		}
+		for k := arg.start + 1; k < arg.end; k++ {
+			if tokens[k].Value != "(" {
+				continue
+			}
+			closeIdx := matcher.closing(k)
+			if closeIdx == arg.end-1 && isFunctionLiteralAt(tokens, k+1, closeIdx, matcher) {
+				return true
+			}
+			if closeIdx == -1 {
+				break
+			}
+			k = closeIdx
+		}
+	}
+	return false
 }
 
 // collectOwnNames gathers the names the file uses like it/test.
 func (f *fileContext) collectOwnNames(imports []importedName, accepted []testCall) ownNameSet {
 	own := ownNameSet{}
-	collectExtendedDeclarations(f.tokens, f.matcher, own)
 
 	importedLikeTest := map[string]bool{}
 	for _, imp := range imports {
@@ -310,6 +340,8 @@ func (f *fileContext) collectOwnNames(imports []importedName, accepted []testCal
 			}
 		}
 	}
+	// An import can name the base of an extend chain, so it comes first.
+	collectExtendedDeclarations(f.tokens, f.matcher, own)
 	f.collectProofNames(accepted, importedLikeTest, own)
 	return own
 }
@@ -331,7 +363,14 @@ func (f *fileContext) collectProofNames(accepted []testCall, importedLikeTest ma
 			continue
 		}
 		tok := tokens[i]
-		if tok.Type != TokenIdent || neverOwnNames[tok.Value] || own.has(tok.Value) {
+		// What stands inside a hook is no test.
+		if hookNames[tok.Value] && i+1 < len(tokens) && tokens[i+1].Value == "(" {
+			if closeIdx := f.matcher.closing(i + 1); closeIdx != -1 {
+				insideEnd = closeIdx
+			}
+			continue
+		}
+		if tok.Type != TokenIdent || neverOwnNames[tok.Value] {
 			continue
 		}
 		if i > 0 {
@@ -373,9 +412,14 @@ func (f *fileContext) collectProofNames(accepted []testCall, importedLikeTest ma
 		if !ok {
 			continue
 		}
-		if importedLikeTest[tok.Value] || (fixturesFirstParam(tokens, arg) && speaksOfTest(tok.Value)) {
+		if !own.has(tok.Value) {
+			if !importedLikeTest[tok.Value] && !(fixturesFirstParam(tokens, arg) && speaksOfTest(tok.Value)) {
+				continue
+			}
 			own.add(tok.Value, false)
 		}
+		// A test: nothing inside it declares another one.
+		insideEnd = call.closeIdx
 	}
 }
 
@@ -482,7 +526,10 @@ func startsStatement(tokens []Token, i int) bool {
 }
 
 // collectExtendedDeclarations records const/let/var names whose value is a
-// call chain that extends a test, or that starts with mergeTests(...).
+// call chain that extends a test, or that starts with mergeTests(...). The file
+// then shows how the name is made, so an empty test of it is a Blocker, not a
+// note. Many objects have an extend method, so the name the chain starts from
+// must be a test too, or the new name must at least speak of one.
 func collectExtendedDeclarations(tokens []Token, matcher tokenMatcher, own ownNameSet) {
 	n := len(tokens)
 	for i := 0; i+1 < n; i++ {
@@ -497,8 +544,13 @@ func collectExtendedDeclarations(tokens []Token, matcher tokenMatcher, own ownNa
 		if eq < 0 {
 			continue
 		}
-		if extendedChain(tokens, eq, matcher) {
-			own.add(nameTok.Value, true)
+		base, ok := extendedChain(tokens, eq, matcher)
+		if !ok {
+			continue
+		}
+		shown := base == "mergeTests" || knownTestNames[base] || own[base] || speaksOfTest(base)
+		if shown || speaksOfTest(nameTok.Value) {
+			own.add(nameTok.Value, shown)
 		}
 	}
 }
@@ -532,49 +584,51 @@ func declarationValueStart(tokens []Token, start int, matcher tokenMatcher) int 
 }
 
 // extendedChain reports whether the value at start is a call chain with
-// .extend(...) in it, or a mergeTests(...) call.
-func extendedChain(tokens []Token, start int, matcher tokenMatcher) bool {
+// .extend(...) in it, or a mergeTests(...) call, and returns the name the chain
+// starts from.
+func extendedChain(tokens []Token, start int, matcher tokenMatcher) (string, bool) {
 	if start >= len(tokens) {
-		return false
+		return "", false
 	}
 	if tokens[start].Value == "(" {
 		closeIdx := matcher.closing(start)
 		if closeIdx == -1 || closeIdx == start+1 {
-			return false
+			return "", false
 		}
 		return extendedChain(tokens, start+1, matcher)
 	}
 	if tokens[start].Type != TokenIdent && tokens[start].Type != TokenKeyword {
-		return false
+		return "", false
 	}
-	if tokens[start].Value == "mergeTests" {
+	base := tokens[start].Value
+	if base == "mergeTests" {
 		curr, ok := skipTypeArguments(tokens, start+1, matcher)
-		return ok && curr < len(tokens) && tokens[curr].Value == "("
+		return base, ok && curr < len(tokens) && tokens[curr].Value == "("
 	}
 	curr, ok := skipTypeArguments(tokens, start+1, matcher)
 	if !ok {
-		return false
+		return "", false
 	}
 	for curr+1 < len(tokens) && (tokens[curr].Value == "." || tokens[curr].Value == "?.") {
 		member := tokens[curr+1].Value
 		next, ok := skipTypeArguments(tokens, curr+2, matcher)
 		if !ok {
-			return false
+			return "", false
 		}
 		if next >= len(tokens) || tokens[next].Value != "(" {
-			return false
+			return "", false
 		}
 		if member == "extend" {
-			return true
+			return base, true
 		}
 		closeIdx := matcher.closing(next)
 		if closeIdx == -1 {
-			return false
+			return "", false
 		}
 		curr, ok = skipTypeArguments(tokens, closeIdx+1, matcher)
 		if !ok {
-			return false
+			return "", false
 		}
 	}
-	return false
+	return "", false
 }

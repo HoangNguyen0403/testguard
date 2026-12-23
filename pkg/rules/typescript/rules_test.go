@@ -1305,6 +1305,15 @@ func TestConditionalAssertBranchTotality(t *testing.T) {
 			line:     6,
 		},
 		{
+			name: "an assertion only in the arm behind the colon",
+			body: `
+    const r = flag ? undefined : expect(b()).toBe(2)
+    record(r)
+`,
+			expected: 1,
+			line:     6,
+		},
+		{
 			name: "ternary with both arms asserting and no semicolon",
 			body: `
     const r = flag ? expect(a()).toBe(1) : expect(b()).toBe(2)

@@ -219,8 +219,8 @@ var testCallModifiers = map[string]bool{
 
 // testCallNonDeclarations lists members of it/test/fit that never declare a
 // test: hooks, fixtures, configuration, steps and declaration-level skips. A
-// member absent from both tables is rejected too, so an unknown call shape can
-// never manufacture a test unit.
+// member absent from both tables is an extra word: parseTestCall accepts it as
+// a test only when the title is text and a function literal follows.
 var testCallNonDeclarations = map[string]bool{
 	"skip": true, "todo": true, "fixme": true, "describe": true, "step": true,
 	"beforeEach": true, "afterEach": true, "beforeAll": true, "afterAll": true,
@@ -230,6 +230,7 @@ var testCallNonDeclarations = map[string]bool{
 	"before": true, "after": true, "always": true, "aroundEach": true,
 	"aroundAll": true, "override": true, "on": true, "once": true, "off": true,
 	"mock": true, "doMock": true, "assert": true,
+	"addEventListener": true, "addListener": true,
 	// Group calls: the call opens a group, not a test.
 	"suite": true, "group": true, "context": true, "layer": true,
 }
@@ -718,14 +719,24 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 		}
 	}
 
-	// The rules read only a test body, so the checks the file imports are
-	// carried with every unit that has some.
-	if checks := strings.Join(f.facts.importedChecks, ","); checks != "" {
-		for i := range units {
-			units[i].Meta["imported_checks"] = checks
+	return units, nil
+}
+
+// checksNamed lists the imported checks that the tokens in [start, end) name,
+// in order of first use.
+func (f *fileContext) checksNamed(start, end int) string {
+	if len(f.facts.importedChecks) == 0 {
+		return ""
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, tok := range f.tokens[start:end] {
+		if f.facts.importedChecks[tok.Value] && !seen[tok.Value] {
+			seen[tok.Value] = true
+			names = append(names, tok.Value)
 		}
 	}
-	return units, nil
+	return strings.Join(names, ",")
 }
 
 // groupBodyBrace returns the token index of the block that holds a group's
@@ -813,6 +824,10 @@ func (f *fileContext) testUnit(call testCall, scopeStack []scopeEntry) parser.Te
 		}
 		// Keep table inputs in metadata so clone detection distinguishes curried test cases.
 		meta["table"] = table.String()
+	}
+	if checks := f.checksNamed(call.commaIdx+1, call.closeIdx); checks != "" {
+		// The rules read only the body, so it carries the imports they need.
+		meta["imported_checks"] = checks
 	}
 	if call.dynTitle {
 		// Original title-expression source, not an evaluated value.

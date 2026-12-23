@@ -113,9 +113,22 @@ func TestAsConstBeforeACheck(t *testing.T) {
 }
 
 func TestImportedChecksMeta(t *testing.T) {
-	withChecks := "import { strictEqual as same, ok } from 'node:assert'\n" + bodyOf("same(a, b)")
-	if got := locateOne(t, withChecks).Meta["imported_checks"]; got != "same,ok" {
-		t.Fatalf("imported_checks = %q, want %q", got, "same,ok")
+	// Only the checks a test's own body names are carried, in order of first use.
+	twoTests := "import { strictEqual as same, ok } from 'node:assert'\n" +
+		"it('t', () => {\n  ok(a)\n  same(b)\n})\n" +
+		"it('u', () => {\n  same(c)\n})"
+	units, err := ts.NewAdapter().LocateTests([]byte(twoTests), "case.test.ts")
+	if err != nil {
+		t.Fatalf("LocateTests: %v", err)
+	}
+	if len(units) != 2 {
+		t.Fatalf("got %d tests, want 2", len(units))
+	}
+	if got := units[0].Meta["imported_checks"]; got != "ok,same" {
+		t.Fatalf("imported_checks of the first test = %q, want %q", got, "ok,same")
+	}
+	if got := units[1].Meta["imported_checks"]; got != "same" {
+		t.Fatalf("imported_checks of the second test = %q, want %q", got, "same")
 	}
 	withoutChecks := "import { strictEqual } from './helpers'\n" + bodyOf("strictEqual(a, b)")
 	if _, ok := locateOne(t, withoutChecks).Meta["imported_checks"]; ok {

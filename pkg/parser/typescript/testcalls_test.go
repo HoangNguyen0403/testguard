@@ -71,6 +71,11 @@ func TestFindTestCalls(t *testing.T) {
 		{"skip after the word", `it.effect.skip('a', () => {})`, nil},
 		{"expression title with an extra word", `it.effect(name, () => {})`, nil},
 		{"no function literal with an extra word", `it.effect('a', options)`, nil},
+		{"a function inside a call behind an extra word", `it.effect('a', Effect.fnUntraced(function* () { run(); }))`,
+			[]wantUnit{{name: "a"}}},
+		{"a function inside a curried call behind an extra word", `it.activeFeatureFlags(['x'])('b', withProduct(() => { run(); }))`,
+			[]wantUnit{{name: "b"}}},
+		{"a call without a function behind an extra word", `it.effect('a', withProduct(options))`, nil},
 		{"extra word holding a test is no test", `it.wrapped('x', (it) => { it.effect('a', () => { run(); }); })`,
 			[]wantUnit{{name: "a"}}},
 		{"extra word inside another test", `it('outer', () => { it.effect('inner', () => {}); })`,
@@ -87,6 +92,8 @@ func TestFindTestCalls(t *testing.T) {
 		{"off is no test", `test.off('f', () => { run(); })`, nil},
 		{"mock is no test", `test.mock('./m', () => ({}))`, nil},
 		{"doMock is no test", `test.doMock('./m', () => ({}))`, nil},
+		{"addEventListener is no test", `buttons.forEach((it) => it.addEventListener('click', () => {}))`, nil},
+		{"addListener is no test", `bus.forEach((it) => it.addListener('ping', () => {}))`, nil},
 
 		// declarations whose value extends a test or merges tests
 		{"extend declares an own name", "const dbTest = test.extend({});\ndbTest('a', () => {});",
@@ -99,6 +106,12 @@ func TestFindTestCalls(t *testing.T) {
 			[]wantUnit{{name: "a", empty: true}}},
 		{"a declaration without a chain is no own name", "const notTest = make({});\nnotTest('a', () => {});", nil},
 		{"extend must be called", "const x = test.extend;\nx('a', () => {});", nil},
+		{"a router made with extend is no test", "const app = baseApp.extend({ prefix: '/api' });\napp('/health', () => {});", nil},
+		{"a logger made with extend is no test", "const logger = baseLogger.extend({ level: 'info' });\nlogger('msg', () => {});", nil},
+		{"an extend chain from an imported alias", "import { test as base } from '@playwright/test';\nconst dbTest = base.extend({ db: 1 });\ndbTest('a', () => {});",
+			[]wantUnit{{name: "a", empty: true}}},
+		{"an extend of an unknown base is uncertain", "const dbTest = base.extend({ db: 1 });\ndbTest('a', () => {});",
+			[]wantUnit{{name: "a"}}},
 
 		// test or it imported under another name
 		{"test imported under another name", "import { test as setup } from '@playwright/test';\nsetup('a', () => {});",
@@ -129,6 +142,16 @@ func TestFindTestCalls(t *testing.T) {
 			[]wantUnit{{name: "applies tags"}}},
 		{"a proof needs a text title", "import { pgTest } from './x';\npgTest(name, () => {});", nil},
 		{"a proof holding a test is no proof", "import { wrapperTest } from './x';\nwrapperTest('g', ({ db }) => { it('a', () => { run(); }); });",
+			[]wantUnit{{name: "a"}}},
+		{"a group proving no name does not name a later call", "import { wrapperTest } from './x';\nfunction shared() { run(); }\nwrapperTest('g', ({ db }) => { it('a', () => { run(); }); });\nwrapperTest('b', shared);",
+			[]wantUnit{{name: "a"}}},
+		{"a proof inside an imported own test", "import { postgresTest } from './db';\npostgresTest('creates', async ({ prisma }) => {\n  mockTestEndpoint('/users', ({ params }) => params);\n});",
+			[]wantUnit{{name: "creates"}}},
+		{"a proof inside a test made with extend", "const dbTest = test.extend({});\ndbTest('creates', async ({ db }) => {\n  seedTestUsers('/users', ({ id }) => id);\n});",
+			[]wantUnit{{name: "creates"}}},
+		{"a proof in beforeEach", "beforeEach(() => {\n  mockTestEndpoint('/users', ({ params }) => params);\n});\nit('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"a proof in test.beforeEach", "test.beforeEach(() => {\n  mockTestEndpoint('/users', ({ params }) => params);\n});\nit('a', () => { run(); });",
 			[]wantUnit{{name: "a"}}},
 
 		// any other name proven by a fixture callback

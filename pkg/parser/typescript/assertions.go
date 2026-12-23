@@ -59,7 +59,7 @@ type helperIndex map[string][]helperScope
 // needs, so the whole token stream is scanned once per file.
 type fileAnalysis struct {
 	helpers        helperIndex
-	importedChecks []string        // local names imported from an assert module
+	importedChecks map[string]bool // local names imported from an assert module
 	verifiers      map[string]bool // local names bound to ts-mockito's verify
 	namespaces     map[string]bool // local names bound to the ts-mockito module
 }
@@ -83,13 +83,14 @@ var tsMockitoMatchers = map[string]bool{
 func analyzeFile(src string, matcher tokenMatcher, imports []importedName) fileAnalysis {
 	verifiers, namespaces := collectTsMockitoBindings(imports)
 	facts := fileAnalysis{
-		helpers:    helperIndex{},
-		verifiers:  verifiers,
-		namespaces: namespaces,
+		helpers:        helperIndex{},
+		importedChecks: map[string]bool{},
+		verifiers:      verifiers,
+		namespaces:     namespaces,
 	}
 	for _, name := range importedCheckNames(imports) {
 		facts.helpers[name] = append(facts.helpers[name], helperScope{start: 0, end: len(src)})
-		facts.importedChecks = append(facts.importedChecks, name)
+		facts.importedChecks[name] = true
 	}
 	facts.helpers = collectHelperScopes(src, matcher, facts)
 	return facts
