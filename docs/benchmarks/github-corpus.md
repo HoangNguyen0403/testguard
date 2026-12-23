@@ -134,6 +134,26 @@ The gaps were uneven: 87 of 199 tests in Moshi, 186 of 1,190 in Bloc, and 125 of
 
 For Dart, name, group, last line and "empty body" were compared as well; all 38,010 agree. The reference leaves out skipped tests in TypeScript, Kotlin and Swift, tests inside another test's body, Kotest styles TestGuard does not support, and TypeScript files the reference cannot read, mostly TSX. The verdict counts of the rescan above do not change: 6 Blockers and 2,129 notes. Bloc now counts 1,190 tests and Vue 4,012.
 
+## TypeScript discovery check on 42 projects (2026-12-23)
+
+The same question as above, for TypeScript and JavaScript only and on more code: all test files of 42 public projects, 56,141 files. The TypeScript compiler's own parser listed every call that looks like a test, with a title and a function.
+
+| | v0.2.0 | Now |
+|---|---:|---:|
+| Files that cannot be read | 14, in 11 projects | 0 |
+| Tests found | 544,336 | 563,675 |
+| of 10,169 with a word behind the name, such as `it.effect('...', fn)` | 0 | 10,133 |
+| of 7,613 with an imported name of their own, such as `postgresTest('...', fn)` | 0 | 7,595 |
+| of 93 with a name the file makes with `.extend(...)` | 0 | 93 |
+
+- No test that v0.2.0 found is lost. Of 1,668 other calls with a title and a function, mostly mocks and event handlers, 8 are taken for tests, and all 8 are tests.
+- The names of the groups agree with the parser for 28,163 of 28,214 tests that are new or got another group. The other 51 stand in `it.layer(...)` groups whose title comes from a variable.
+- Still missing are mostly tests with a title from a variable behind an extra word (36) and own functions that wrap a test without fixtures (about 90).
+- Findings: 2,170 are gone, among them 1,785 notes "No check found" on tests that do check something and 357 `GUARD-TS-CONDITIONAL-ASSERT` warnings on checks that always run. 704 are new, because more files and tests are read. Seven of them are Blockers, all for checks that can never fail; six of these stand in the test suite of `@effect/vitest`.
+- The 11 projects with unreadable files ended with exit 2 and now get a complete result.
+
+Projects and commits: actualbudget/actual (`3829a8e`), bitwarden/clients (`04bd9ba`), bluesky-social/atproto (`348394a`), calcom/cal.diy (`ae027bb`), directus/directus (`7ef2531`), dubzzz/fast-check (`79d9dd4`), Effect-TS/effect (`2d8c8f7`), element-hq/element-web (`f77f44d`), fabricjs/fabric.js (`ee8036b`), grafana/grafana (`c1dd626`), immich-app/immich (`c1404a4`), ionic-team/ionic-framework (`758061d`), keycloak/keycloak (`7557281`), likec4/likec4 (`3a07034`), mattermost/mattermost (`0d64fc2`), microsoft/playwright (`fc76d16`), mswjs/msw (`e78b1ea`), n8n-io/n8n (`8a811b63`), nextcloud/server (`d437244`), ng-bootstrap/ng-bootstrap (`2a45c97`), nocobase/nocobase (`41becc5`), nuxt/nuxt (`d810156`), payloadcms/payload (`c3bb921`), remix-run/react-router (`be57755`), saleor/saleor-dashboard (`8c99bf1`), shopware/shopware (`86dacf2`), storybookjs/storybook (`e88b292`), strapi/strapi (`2209248`), supabase/supabase (`6f77dc4`), sveltejs/cli (`88899ec`), sveltejs/kit (`fd275be`), TanStack/router (`284823d`), tldraw/tldraw (`4ef85f2`), toeverything/AFFiNE (`11cdc80`), triggerdotdev/trigger.dev (`33ff850`), trpc/trpc (`cc24408`), twentyhq/twenty (`78cb6045`), Uniswap/interface (`675b2c9`), vitejs/vite (`f4e87e1`), vuejs/router (`6c685ca`), withastro/astro (`0101b4b`), WordPress/gutenberg (`6655641`).
+
 ## Remaining limits and adoption risk
 
 - **Parse failures that are not defects.** All 7 `golang/go` failures are syntax newer than the native parser used by the build host's Go version accepts (bare composite-literal operands, generic methods). The scan remains `incomplete` (exit 2) and must be treated so.

@@ -6,7 +6,6 @@ import (
 
 	"github.com/HoangNguyen0403/testguard/pkg/models"
 	"github.com/HoangNguyen0403/testguard/pkg/parser"
-	ts "github.com/HoangNguyen0403/testguard/pkg/parser/typescript"
 )
 
 var (
@@ -44,7 +43,7 @@ func (r *StaticPinningRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), nil)
+	assertions := testAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
