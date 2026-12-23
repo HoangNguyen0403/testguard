@@ -121,7 +121,7 @@ These are scanner report counts, not test-quality scores. Nobody individually ad
 
 ## Test discovery check (2026-12-23)
 
-This check asks whether TestGuard finds the tests at all. For Dart and TypeScript, the languages' own parsers list the test calls (`package:analyzer`; `acorn` after removing the types). For Kotlin and Swift, a text search lists the functions marked as tests. "Before" is commit `c4652e4`, "now" is commit `a3930d7`.
+This check asks whether TestGuard finds the tests at all. For Dart and TypeScript, the languages' own parsers list the test calls (`package:analyzer`; `acorn` after removing the types). For Kotlin and Swift, a text search lists the functions marked as tests. "Before" is commit `c4652e4`, "now" is commit `643b90e`.
 
 | Language | Projects | Tests in the reference | Found before | Found now |
 |---|---|---:|---:|---:|
