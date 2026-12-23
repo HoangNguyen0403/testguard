@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/HoangNguyen0403/testguard/pkg/engine"
@@ -198,6 +199,31 @@ class ATests: XCTestCase { func testA() {} }`},
 				t.Fatalf("units=%+v, want one empty test", units)
 			}
 		})
+	}
+}
+
+func TestSwiftAdapter_UnicodeAndBOM(t *testing.T) {
+	for _, source := range []string{
+		"@Test func testGrößeIstRichtig() { prüfe() }; func prüfe() { #expect(true) }",
+		"@Test func тест() {}",
+		"struct GrößeTests { @Test func a() {} }",
+		"@Suite(.disabled()) struct Übung { @Test func a() {} }",
+		"\ufeffimport Testing\n@Test func testBOM() {}",
+		"\ufeffclass ATests: XCTestCase { func testBOM() {} }",
+	} {
+		units, err := swift.NewAdapter().LocateTests([]byte(source), "CaseTests.swift")
+		if err != nil || len(units) != 1 {
+			t.Fatalf("source %q: units=%+v err=%v", source, units, err)
+		}
+		if strings.Contains(source, "Übung") && !units[0].NeverRuns {
+			t.Errorf("disabled Übung suite did not mark its test skipped")
+		}
+		if strings.Contains(source, "prüfe()") && len(units[0].Assertions) == 0 {
+			t.Errorf("unicode helper was not recognized: %+v", units[0])
+		}
+		if strings.Contains(source, "struct GrößeTests") && units[0].Scope != "GrößeTests" {
+			t.Errorf("unicode type scope=%q", units[0].Scope)
+		}
 	}
 }
 

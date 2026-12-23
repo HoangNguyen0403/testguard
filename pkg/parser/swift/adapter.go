@@ -39,6 +39,9 @@ func (a *Adapter) IsGenerated(filePath string, header []byte) bool {
 // with an error so the caller reports a parse failure instead of a partial scan.
 func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit, error) {
 	src := string(source)
+	if strings.HasPrefix(src, "\xef\xbb\xbf") {
+		src = "   " + src[3:]
+	}
 	if err := validateLexicalStructure(src); err != nil {
 		return nil, err
 	}
@@ -387,7 +390,7 @@ func skipWhitespaceAndComments(src string, i int) int {
 }
 
 func isIdentStart(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 0x80
 }
 
 func isIdentPart(c byte) bool {
