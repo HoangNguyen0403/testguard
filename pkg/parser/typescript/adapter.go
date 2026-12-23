@@ -189,12 +189,9 @@ func skipTypeArguments(tokens []Token, curr int, matcher tokenMatcher) (int, boo
 		switch tokens[i].Value {
 		case "<":
 			depth++
-		case ">", ">>", ">>>":
-			depth -= len(tokens[i].Value)
-			if depth <= 0 {
-				if depth != 0 {
-					return 0, false
-				}
+		case ">":
+			depth--
+			if depth == 0 {
 				return i + 1, true
 			}
 		case ";", ")", "]", "}":
