@@ -13,6 +13,7 @@ func TestGoSuiteMethodEmptyBodyRequiresSameFileRunner(t *testing.T) {
 		name       string
 		importName string
 		otherType  string
+		extra      string
 		runner     string
 		wantEmpty  bool
 	}{
@@ -20,6 +21,9 @@ func TestGoSuiteMethodEmptyBodyRequiresSameFileRunner(t *testing.T) {
 		{name: "address literal", importName: "suite", runner: "suite.Run(t, &Dormant{})", wantEmpty: true},
 		{name: "local variable", importName: "suite", runner: "s := new(Dormant); suite.Run(t, s)", wantEmpty: true},
 		{name: "constructor call", importName: "suite", runner: "suite.Run(t, newDormant())", wantEmpty: false},
+		{name: "unreferenced integration helper", importName: "suite", extra: "func runIntegrationSuite(t *testing.T) { suite.Run(t, &Dormant{}) }", wantEmpty: false},
+		{name: "shadowed suite name", importName: "suite", runner: "suite := struct{ Run func(t *testing.T, s any) }{}; suite.Run(t, new(Dormant))", wantEmpty: false},
+		{name: "nested test runner", importName: "suite", runner: `t.Run("x", func(t *testing.T) { suite.Run(t, new(Dormant)) })`, wantEmpty: true},
 		{name: "no runner", importName: "suite", wantEmpty: false},
 		{name: "runner for another type", importName: "suite", otherType: "type Live struct { suite.Suite }; func TestLive(t *testing.T) { suite.Run(t, new(Live)) }", wantEmpty: false},
 		{name: "renamed suite import", importName: "testifysuite", runner: "testifysuite.Run(t, new(Dormant))", wantEmpty: true},
@@ -35,6 +39,7 @@ import (
 type Dormant struct { ` + tc.importName + `.Suite }
 func (*Dormant) TestA() {}
 ` + tc.otherType + `
+` + tc.extra + `
 func TestRunner(t *testing.T) {
 	` + tc.runner + `
 }

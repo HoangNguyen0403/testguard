@@ -1255,6 +1255,10 @@ func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[stri
 		if !ok || fn.Recv != nil || fn.Body == nil {
 			continue
 		}
+		signature, isTest := classifyGoTestFunc(fn, imports)
+		if !isTest || signature.Kind != "unit" {
+			continue
+		}
 
 		localTypes := make(map[*ast.Object]string)
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
@@ -1281,7 +1285,7 @@ func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[stri
 					return true
 				}
 				pkg, ok := selector.X.(*ast.Ident)
-				if !ok || imports.localNames[pkg.Name] != "github.com/stretchr/testify/suite" {
+				if !ok || pkg.Obj != nil || imports.localNames[pkg.Name] != "github.com/stretchr/testify/suite" {
 					return true
 				}
 				if typeName := suiteTypeFromRunnerExpr(value.Args[1], localTypes); typeName != "" {
