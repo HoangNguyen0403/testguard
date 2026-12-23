@@ -93,7 +93,7 @@ These tests may still check something in a call that was not fully followed. The
 
 ### What a note means
 
-A note appears when a discovered test has no recognized check and has a non-empty body. It never changes the exit code, including with `--fail-on-warning`. Review the calls named in the note. If one performs the needed check, leave the test as it is; otherwise add a check. To silence a note, place this ignore line above the test; in Kotlin and Swift, place it above the annotations too:
+A note appears when TestGuard recognizes no check in a test. An empty test gets a note as well when nothing in the file shows that a runner executes it. A note never changes the exit code, including with `--fail-on-warning`. Review the calls named in the note. If one performs the needed check, leave the test as it is; otherwise add a check. To silence a note, place this ignore line above the test; in Kotlin and Swift, place it above the annotations too:
 
 ```text
 // testguard:ignore GUARD-UNIV-ZERO reason: the helper checks the result

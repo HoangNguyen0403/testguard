@@ -2,7 +2,7 @@
 
 **Standalone, Zero-Config Polyglot Test Quality & Architectural Boundary Guard CLI**
 
-TestGuard inspects test suites, detects duplicate/clone tests, flags vanity test anti-patterns (empty tests, seed echoes, mock echoes, weak oracles, skipped or focused tests), and enforces architectural boundaries across **Dart/Flutter**, **Go**, **TypeScript/JavaScript**, **Kotlin**, and **Swift**. `GUARD-UNIV-ZERO` blocks only an empty test body. When it recognizes no check, it leaves an advisory note, because the check may sit in a call it did not follow.
+TestGuard inspects test suites, detects duplicate/clone tests, flags vanity test anti-patterns (empty tests, seed echoes, mock echoes, weak oracles, skipped or focused tests), and enforces architectural boundaries across **Dart/Flutter**, **Go**, **TypeScript/JavaScript**, **Kotlin**, and **Swift**. `GUARD-UNIV-ZERO` blocks an empty test body only when the file shows that a runner executes the test. When it recognizes no check, it leaves an advisory note, because the check may sit in a call it did not follow.
 
 ---
 
@@ -112,7 +112,7 @@ When run with `--json` or `-f json`, TestGuard outputs a versioned JSON envelope
 }
 ```
 
-**Evidence on `GUARD-UNIV-ZERO` findings**: The optional `evidence` object appears only on findings from this rule. An empty body has `"verdict": "empty_test"` and severity `Blocker`; an unrecognized check has `"verdict": "no_check_found"` and severity `Advisory`. For example:
+**Evidence on `GUARD-UNIV-ZERO` findings**: The optional `evidence` object appears only on findings from this rule. `empty_test` (severity `Blocker`) means that the body has no statements and the file shows that a runner executes the test. `no_check_found` (severity `Advisory`) means that no check was recognized, or that the body is empty but nothing in the file shows that the test runs. For example:
 
 ```json
 {
@@ -147,7 +147,7 @@ Read `unfollowed_calls` as the calls to inspect first, not as a complete list of
 
 | Language / Scope | Test Runners | Key Guardrails |
 |---|---|---|
-| **Universal** | Polyglot | Empty tests, which block, and tests without a recognized check, which get an advisory note (`GUARD-UNIV-ZERO`), tautological assertions (`GUARD-UNIV-TAUTOLOGY`), committed skipped tests (`GUARD-UNIV-SKIP`), focused tests (`GUARD-UNIV-FOCUS`, TypeScript and Dart), exact duplicate test bodies (`GUARD-UNIV-01`), structural repetition (`GUARD-UNIV-02`), placeholder test names (`GUARD-UNIV-NAME`), and non-identity math & boundary fixtures (`GUARD-UNIV-IDENTITY-FIXTURE`). |
+| **Universal** | Polyglot | Empty tests and tests without a recognized check (`GUARD-UNIV-ZERO`), tautological assertions (`GUARD-UNIV-TAUTOLOGY`), committed skipped tests (`GUARD-UNIV-SKIP`), focused tests (`GUARD-UNIV-FOCUS`, TypeScript and Dart), exact duplicate test bodies (`GUARD-UNIV-01`), structural repetition (`GUARD-UNIV-02`), placeholder test names (`GUARD-UNIV-NAME`), and non-identity math & boundary fixtures (`GUARD-UNIV-IDENTITY-FIXTURE`). |
 | **Dart / Flutter** | `flutter_test`, `bloc_test` | Seed echoes (`GUARD-DART-SEED-ECHO`), vacuous base-state assertions (`GUARD-DART-VACUOUS-STATE`), identical whole-scenario BLoC duplicates (`GUARD-DART-BLOC-DUPLICATE`), and pass-through mock echoes (`GUARD-DART-MOCK-ECHO`). |
 | **Go** | `testing`, `testify`, `gomega`, `quicktest` | Domain-test mock usage as an advisory convention note (`GUARD-GO-01`), table-test duplicate input rows (`GUARD-GO-03`), swallowed errors via bare `return` (`GUARD-GO-SWALLOWED-ERR`), declared-but-unread table expectations (`GUARD-GO-UNCHECKED-WANT`), and payload verification required (`GUARD-GO-EXISTENCE-ONLY`). |
 | **TypeScript / Web** | `jest`, `vitest` | Real-timer sleeps in unit tests (`GUARD-REACT-02`), snapshot-only assertions (`GUARD-TS-01`), floating promise assertions (`GUARD-TS-FLOATING-ASSERT`), catch-only error paths (`GUARD-TS-CATCH-ONLY`), conditionally reached assertions (`GUARD-TS-CONDITIONAL-ASSERT`), existence-only oracles (`GUARD-TS-EXISTENCE-ONLY`), self-mocking assertions (`GUARD-TS-SELF-MOCK`), auto-mocked subjects (`GUARD-TS-MOCKED-SUT`), static GraphQL AST / JSON key pinning ban (`GUARD-TS-STATIC-PINNING`), twin `.test.js` + `.test.ts` file ban (`GUARD-TS-DUAL-EXT`), and NestJS controller echoes / unmocked database modules (`GUARD-NEST-01`, `GUARD-NEST-02`). |

@@ -1244,10 +1244,9 @@ func suiteTypeFromRunnerExpr(expr ast.Expr, localTypes map[*ast.Object]string) s
 	}
 }
 
-// sameFileSuiteRunnerTypes returns suite types passed to testify's Run in this
-// file. It follows only new(T), &T{}, and locals directly assigned either form;
-// runners in another file or indirect constructors cannot be seen, so their
-// methods remain uncertain.
+// sameFileSuiteRunnerTypes returns suite types that a test function of this file passes to testify's Run.
+// It follows only new(T), &T{}, and locals directly assigned either form.
+// Runners in helpers or in another file, and indirect constructors, prove nothing, so their methods remain uncertain.
 func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[string]bool {
 	runners := make(map[string]bool)
 	for _, decl := range fileAST.Decls {

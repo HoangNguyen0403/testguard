@@ -224,20 +224,20 @@ type ScanReport = {
 
 ### `GUARD-UNIV-ZERO` verdicts, skipped tests, and limits
 
-The rule reports two verdicts for discovered, running unit tests with no recognized assertion:
-- `empty_test` is a Blocker when the body has no statements.
-- `no_check_found` is an Advisory when the body has statements but no recognized check. A check may be inside a call that the analyzer did not fully follow.
+The rule reports two verdicts for discovered test declarations with no recognized check:
+- `empty_test`, a Blocker: the body has no statements, and the file shows that a runner executes the test.
+- `no_check_found`, an Advisory: no check was recognized. The check may sit in a call that the analyzer did not fully follow. An empty test gets this verdict too when nothing in the file shows that it runs.
 
 `unfollowed_calls` is where to look first. It is not a full list of every call in the test, nor an execution trace. Conditions are not evaluated, including Go build tags and Swift `#if` conditions. Conditional skips are treated as running unless a recognized unconditional skip marker applies.
 
 The adapters recognize these skipped tests and groups:
-- Go: `t.Skip()` is an ordinary call, not a declaration-time skip; it can still receive a `no_check_found` note. An empty method of a testify suite blocks only if the same file passes that suite to `suite.Run`; otherwise it gets a note.
-- TypeScript/JavaScript: declaration-time `skip`/`todo`/`fixme` modifiers, `xdescribe`/`xcontext`, and literal skip/todo options on tests or groups. If an options object is overridden by a later value or spread, its skip setting does not count. A `test.skip()` call in a group body does not mark the group skipped.
+- Go: `t.Skip()` is an ordinary call, not a declaration-time skip; it can still receive a `no_check_found` note. An empty method of a testify suite blocks only if a test function in the same file passes that suite to `suite.Run`; otherwise it gets a note.
+- TypeScript/JavaScript: declaration-time `skip`/`todo`/`fixme` modifiers, `xdescribe`/`xcontext`, and literal skip/todo options on tests or groups. If an options object is overridden by a later value, a spread or a computed key, its skip setting does not count. A `test.skip()` call in a group body does not mark the group skipped.
 - Dart: `skip: true` or a literal skip reason on a test or enclosing `group`; `@Skip` on the library skips its tests.
 - Kotlin: `@Disabled` and `@Ignore` on a test function or its class, including through `@Nested` inner classes; Kotest `@Ignored` on a spec and disabled groups such as `xdescribe`, `!`-prefixed titles, or `.config(enabled = false)`.
 - Swift: `@Test(.disabled())` and `@Suite(.disabled())`, with or without a reason but not with a condition, and a leading `throw XCTSkip()`.
 
-Swift discovery treats every `@Test`-attributed function as a test, including static and private functions. Without `@Test`, a `test…` method counts only when it is an instance method with no parameters or return value, in a class with a parent, an extension of such a class, or an extension of a type from another file. An empty method blocks only when the parent of its class is `XCTestCase` or has a name that ends in `TestCase` or `Tests`, and the method is not private; otherwise it gets a note.
+Swift discovery treats every `@Test`-attributed function as a test, including static and private functions. Without `@Test`, a `test…` method counts only when it is an instance method with no parameters or return value, in a class with a parent, an extension of such a class, or an extension of a type from another file. An empty method blocks only when the parent of its class is `XCTestCase` or has a name that ends in `TestCase` or `Tests`, and the method is not private; otherwise it gets a note. If the file declares that parent itself, its declaration decides: a protocol proves nothing, and a class proves it only through its own parent.
 
 Known limits:
 - A TypeScript group whose body calls `test.skip()` still counts as running.
