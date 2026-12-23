@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Swift discovery**: Without `@Test`, a `test…` method counts only if XCTest could run it: an instance method without parameters and return value, in a class with a parent or in an extension. Where that is not certain, an empty method gets a note, not a Blocker. Swift tests are no longer dropped because `.disabled` stands somewhere else in their arguments or has a condition.
 - **Ignore placement**: An ignore line above the annotations of a Kotlin or Swift test now works; before, it had to go between the annotations and the function.
 - **Skipped directories**: `testdata/` is skipped by default; naming it scans it in full and diff modes.
-- **Diff scope**: `--diff` now scans a directory skipped by default when you name it, as a full scan does. For example: `testguard --diff vendor/x`. `--diff` no longer reads symlinks, as a full scan never did.
+- **Diff scope**: `--diff` now scans a directory skipped by default when you name it, as a full scan does. For example: `testguard --diff vendor/x`. When `--diff` looks for changed files, it skips symlinks, as a full scan already did. A symlink that you name directly is still followed.
 - **Terminal notes**: Notes now have their own section, grouped by their calls. They no longer appear under Key findings or Top rule violations.
 - Bump the CLI's default build version to `0.1.7`; release builds continue to take their version from the release tag.
 - **False-positive hardening**:
