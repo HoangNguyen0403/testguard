@@ -253,7 +253,8 @@ TestGuard operates exclusively as a static AST token and syntax analyzer.
 Precision comes first: when a construct cannot be classified safely the engine reports nothing, so the
 absences below are deliberate, reviewed misses rather than guarantees.
 - **Cross-file resolution is absent.** Assertion helpers are credited one hop within the same file only
-  (with the documented Go external-factory and `t.Run` delegation exceptions). Helpers imported from another
+  (with the documented Go external-factory and `t.Run` delegation exceptions, and checks a
+  TypeScript/JavaScript file imports by name from an assert module, see below). Helpers imported from another
   module, a `GUARD-KT-02` dispatcher configured in a base class in another file, and a
   `GUARD-GO-UNCHECKED-WANT` row type declared in another file are all invisible.
 - **Naming-convention credit is heuristic.** Where the adapter credits a helper by its name
@@ -263,14 +264,18 @@ absences below are deliberate, reviewed misses rather than guarantees.
   is not credited from a sibling block, and a locally shadowed `expect` is not treated as an assertion.
   Assertions inside nested functions are credited lexically regardless of references (see below). Helpers
   whose name matches `assert*`/`expect*`/`verify*` are credited file-wide, and imported helpers are credited
-  only through those naming conventions.
+  only through those naming conventions, with one exception: every function a TypeScript/JavaScript file
+  imports by name from an assert module counts as a check (`import { strictEqual } from 'node:assert'`). An
+  assert module is one whose last path part is `assert`, with or without a script extension or `/strict`, and
+  `@effect/vitest/utils`. In a property test (`test.prop([…])('…', (a, b) => …)`) the returned value is the
+  check, because the runner fails the test when the function returns `false`.
 - **TypeScript/JavaScript declarations are expression-tolerant, evaluation-free.** `it`/`test`/`fit`/
   `specify` declare a test when the title argument is a string/backtick literal, an identifier, a member
   expression (`c.name`), a call expression, a concatenation, or a template literal, and a function literal
   (`=>` or `function`) is supplied as the callback (second argument, or last after an options object/timeout).
   Type arguments may stand after any part of the call, as in `it.each<Case>(...)(...)`.
   Local/shadowed `test`/`fit` functions, a `fit` utility bound by
-  `import`/`require`, unknown members (`test.foo(...)`), hooks, `test.use`, `test.setTimeout` and
+  `import`/`require`, hooks, `test.use`, `test.setTimeout` and
   function/method declarations are not tests; Playwright `test.fail('title', fn)` is not discovered
   (`it.fails` is). Dynamic titles are recorded as the original expression source, never an invented
   evaluated value: `analyzed_tests` counts declaration sites, so one `it(title, …)` inside a `forEach`/`for`
@@ -283,6 +288,23 @@ absences below are deliberate, reviewed misses rather than guarantees.
   `<T>(value: T) => T` is read as type parameters unless a closing tag `</T>` follows later in the file.
   Playwright implicit waits (`page.waitForURL`, `waitForSelector`, `waitForResponse`) are not credited as
   assertions, so a test whose only verification is such a wait receives a `no_check_found` Advisory note.
+- **Other TypeScript/JavaScript test names need proof in the same file.** Apart from `it`, `test`, `fit` and
+  `specify`, a name declares tests in one of three cases:
+  - The file makes it with `.extend(...)` or `mergeTests(...)`, or imports `test` or `it` under that name.
+  - The file imports it, it ends in `Test`, `It`, `E2e`, `e2e` or `E2E`, and at least one call looks like a test.
+  - At least one call looks like a test whose function takes fixtures (`withTestDb('…', async ({ db }) => …)`),
+    and the name speaks of a test: it contains `Test`, starts with the word `test`, `it`, `spec` or `e2e`, or
+    ends in `It`, `Spec` or `E2e`. A helper such as `mockEndpoint('…', ({ query }) => …)` is no test.
+
+  A call looks like a test when it starts a statement outside of every other test and has a text title and a
+  function literal. Behind each of these names, a word TestGuard does not know (`it.effect('…', fn)`,
+  `test.prop([…])('…', fn)`) declares a test when the title is text and a function literal follows. A call that
+  holds tests itself is a group, not a test. An empty test gets a Blocker only when its name is known, or made
+  from or imported as `test`/`it` in the file; all other empty tests get a note.
+  Not discovered: own functions around a test that take no fixtures (`gapTest('…', () => …)`), names that
+  start with `describe`, and names the file only calls with a title from a variable. `GUARD-UNIV-FOCUS` and
+  `GUARD-UNIV-SKIP` read `.only` and `.skip` right behind the known names only, so `postgresTest.only(…)` and
+  `it.effect.only(…)` get no warning.
 - **Nested-function assertions are credited lexically, with no execution-reachability guarantee.** An
   assertion textually inside a nested function counts as verification for its test whether the function is
   invoked by name, passed as a callback, passed by reference, aliased, used as a promise executor, rendered
