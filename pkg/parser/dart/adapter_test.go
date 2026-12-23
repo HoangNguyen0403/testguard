@@ -83,6 +83,8 @@ func TestCallScannerFindsDartTestForms(t *testing.T) {
 		wantAssertions []string
 		wantRawBody    string
 		wantSeedBody   string
+		checkTable     bool
+		wantTable      string
 	}{
 		{name: "adjacent strings", source: `test('a ' 'b', () {})`, wantName: "a b", empty: true, wantCount: 1, wantKind: "unit"},
 		{name: "widgets adjacent strings and async body", source: `testWidgets('a ' "b $x", (tester) async { run(); })`, wantName: "a b $x", wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
@@ -94,6 +96,9 @@ func TestCallScannerFindsDartTestForms(t *testing.T) {
 		{name: "dynamic title", source: `test(name, () { run(); })`, wantName: "name", dynamic: true, wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
 		{name: "dynamic title expression", source: `test('a' + b, () { run(); })`, wantName: `'a' + b`, dynamic: true, wantCalls: []string{"run"}, wantCount: 1, wantKind: "unit"},
 		{name: "named callback expression", source: `test('a', shared)`, wantName: "a", wantCalls: []string{"shared"}, wantCount: 1, wantKind: "unit"},
+		{name: "table metadata uses fixed key order", source: `testWidgets('a', (tester) {}, testOn: 'browser', variant: 'mobile')`, wantName: "a", empty: true, wantCount: 1, wantKind: "unit", checkTable: true, wantTable: "variant: 'mobile', testOn: 'browser'"},
+		{name: "no table metadata", source: `test('a', () {})`, wantName: "a", empty: true, wantCount: 1, wantKind: "unit", checkTable: true},
+		{name: "conditional skip table metadata", source: `test('a', () {}, skip: isBrowser)`, wantName: "a", empty: true, wantCount: 1, wantKind: "unit", checkTable: true, wantTable: "skip: isBrowser"},
 		{name: "callback after leading comment", source: `test('a',
  // see #1
  () { run(); })`, wantName: "a", wantCalls: []string{"run"}, wantRawBody: "() { run(); }", wantCount: 1, wantKind: "unit"},
@@ -134,6 +139,15 @@ func TestCallScannerFindsDartTestForms(t *testing.T) {
 			}
 			if (unit.Meta != nil && unit.Meta["title_dynamic"] == "true") != tc.dynamic {
 				t.Errorf("dynamic title metadata: %v", unit.Meta)
+			}
+			if tc.checkTable {
+				got := ""
+				if unit.Meta != nil {
+					got = unit.Meta["table"]
+				}
+				if got != tc.wantTable {
+					t.Errorf("table metadata=%q, want %q", got, tc.wantTable)
+				}
 			}
 			if unit.Kind != tc.wantKind {
 				t.Errorf("kind=%q, want %q", unit.Kind, tc.wantKind)

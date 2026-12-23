@@ -173,6 +173,12 @@ func testUnit(src, masked, filePath string, call dartCall, lineTable []int, asse
 	if call.dynamic {
 		unit.Meta = map[string]string{"title_dynamic": "true"}
 	}
+	if table := call.tableMeta(src); table != "" {
+		if unit.Meta == nil {
+			unit.Meta = make(map[string]string)
+		}
+		unit.Meta["table"] = table
+	}
 	if call.callbackLiteral {
 		if call.bodyBlock {
 			bodyStart := call.bodySpan[0]

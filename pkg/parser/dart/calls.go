@@ -256,6 +256,17 @@ func dartCallableReference(value string) bool {
 	}
 }
 
+// tableMeta keeps variant-specific tests out of clone equivalence.
+func (call dartCall) tableMeta(src string) string {
+	var variants []string
+	for _, name := range []string{"variant", "skip", "testOn", "onPlatform"} {
+		if span, ok := call.namedArgs[name]; ok {
+			variants = append(variants, name+": "+strings.TrimSpace(src[span[0]:span[1]]))
+		}
+	}
+	return strings.Join(variants, ", ")
+}
+
 // hasNamedArg reports whether a top-level named argument was read.
 func hasNamedArg(call dartCall, name string) bool {
 	_, ok := call.namedArgs[name]
