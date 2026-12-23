@@ -97,6 +97,28 @@ Rescanned all 26 unique pinned snapshots against the preceding `f032cb95…` bin
 
 All three target findings disappeared; all nine source-adjudicated actionable findings and all 21 first-wave mechanism-positive locations remained. File discovery, parse counts and exit codes were unchanged. `go test ./...` passed (1,028 tests), as did `go vet ./...`, the formatting check and the CLI build. Independent source rereview accepted the three bounded repairs; this was not a whole-change review or a population precision/recall study.
 
+## GUARD-UNIV-ZERO rescan (2026-12-23)
+
+The rescan compared eight pinned public projects using the same sources and command before and after. Baseline binary: `2b5a45f`; current binary: `bbfba26`. All scans were complete.
+
+| Project | Revision | Tests before → now | Blockers before → now | Notes now | No longer reported |
+|---|---|---:|---:|---:|---:|
+| Go standard library | go1.26.3 | 11,644 → 11,220 | 1,482 → 4 | 1,103 | 375 |
+| gin | `fb80bbd` | 669 → 669 | 2 → 0 | 2 | 0 |
+| Ollama | `587e5b4` | 4,906 → 4,906 | 820 → 0 | 820 | 0 |
+| Bloc | `57a0226` | 1,005 → 1,004 | 17 → 0 | 16 | 1 |
+| Vue | `1324592` | 4,009 → 4,009 | 39 → 0 | 39 | 0 |
+| Alamofire | `e2b7fd3` | 879 → 879 | 31 → 0 | 31 | 0 |
+| Apple container | `85c7008` | 1,237 → 1,237 | 38 → 0 | 38 | 0 |
+| OkHttp | `37b339f` | 2,919 → 2,918 | 151 → 2 | 80 | 69 |
+| **Total** | | **27,268 → 26,842** | **2,580 → 6** | **2,129** | **445** |
+
+Of the 445 no-longer-reported findings, 375 were in `testdata/` directories of the Go standard library, whose 424 tests are no longer counted; 69 were in OkHttp classes marked `@Disabled`; one was a Swift method on a plain struct that no runner executes. One disabled OkHttp test is no longer counted either; a comment behind its `@Disabled` had hidden the annotation. Four of the six remaining blockers are intentionally empty; two have no such explanation. An ignore line with a reason silences intentional empties.
+
+The best-of-five scan time in seconds changed as follows: Go standard library 1.74 → 1.73, gin 0.07 → 0.07, Ollama 1.32 → 1.34, Bloc 0.22 → 0.24, Vue 1.49 → 1.51, Alamofire 0.16 → 0.18, Apple container 0.14 → 0.15, and OkHttp 0.30 → 0.36.
+
+These are scanner report counts, not test-quality scores. Nobody individually adjudicated the 2,129 notes; each means only that no check was recognized. All scans were complete and used the same source snapshots, but the comparison does not measure recall or establish production-test quality.
+
 ## Remaining limits and adoption risk
 
 - **Parse failures that are not defects.** All 7 `golang/go` failures are syntax newer than the native parser used by the build host's Go version accepts (bare composite-literal operands, generic methods). The scan remains `incomplete` (exit 2) and must be treated so.
