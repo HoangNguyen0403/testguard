@@ -45,6 +45,13 @@ func IsBlank(code string) bool {
 // Mask blanks every comment and literal in src and keeps offsets and line
 // breaks. skip returns the end of the comment or literal that starts at i, or i
 // when none starts there.
+//
+// A literal keeps both of its quotes on its first line: the first at its first
+// position and the second at the last position before the first line break
+// inside it. A reader that knows strings then sees a short one-line literal,
+// and the closing quote of a literal over several lines no longer stands alone
+// on a line, where it would be read as the start of a new string and hide the
+// rest of that line.
 func Mask(src string, skip func(i int) int) string {
 	masked := []byte(src)
 	for i := 0; i < len(src); {
@@ -65,9 +72,16 @@ func Mask(src string, skip func(i int) int) string {
 				masked[j] = ' '
 			}
 		}
-		if !comment && end-i > 0 {
+		if !comment {
 			masked[i] = '"'
-			masked[end-1] = '"'
+			last := end - 1
+			for j := i; j < end; j++ {
+				if src[j] == '\n' || src[j] == '\r' {
+					last = j - 1
+					break
+				}
+			}
+			masked[last] = '"'
 		}
 		i = end
 	}
