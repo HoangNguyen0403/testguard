@@ -453,3 +453,139 @@ class AppTest {
 		}
 	}
 }
+
+// TestKotlinAdapter_DisabledClassDelegationHeaders pins delegation expressions
+// in a class header: anything up to the body brace is part of the header, so a
+// @Disabled class keeps its body and its tests never run.
+func TestKotlinAdapter_DisabledClassDelegationHeaders(t *testing.T) {
+	headers := []struct {
+		name   string
+		header string
+	}{
+		{name: "non-null assertion", header: "a!!"},
+		{name: "callable reference", header: "A::b"},
+		{name: "index expression", header: "a[0]"},
+		{name: "cast", header: "a as A"},
+		{name: "generic factory", header: "make<B, C>()"},
+		{name: "chained call", header: "a.b()\n        .c()"},
+		{name: "line break before the body", header: "a\n        "},
+		{name: "comma after the delegate", header: "a, B"},
+	}
+	for _, tc := range headers {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "@Disabled class D(a: A?) : A by " + tc.header + "{ @Test fun x() {} }"
+			units, err := kotlin.NewAdapter().LocateTests([]byte(src), "DTest.kt")
+			if err != nil {
+				t.Fatalf("LocateTests error: %v", err)
+			}
+			if len(units) != 1 {
+				t.Fatalf("expected 1 unit, got %d: %+v", len(units), names(units))
+			}
+			if units[0].Name != "x" || units[0].Scope != "D" {
+				t.Errorf("expected name=x scope=D, got name=%q scope=%q", units[0].Name, units[0].Scope)
+			}
+			if !units[0].NeverRuns {
+				t.Errorf("expected x never to run in a disabled class")
+			}
+		})
+	}
+}
+
+// TestKotlinAdapter_DelegationEndsAtLineBreak keeps a class header from
+// swallowing the next declaration when the delegate ends the line.
+func TestKotlinAdapter_DelegationEndsAtLineBreak(t *testing.T) {
+	src := "class D(a: A) : A by a\n@Test fun next() { assertEquals(1, 1) }"
+	units, err := kotlin.NewAdapter().LocateTests([]byte(src), "DTest.kt")
+	if err != nil {
+		t.Fatalf("LocateTests error: %v", err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("expected 1 unit, got %d: %+v", len(units), names(units))
+	}
+	if units[0].Name != "next" || units[0].Scope != "" {
+		t.Errorf("expected name=next scope=\"\", got name=%q scope=%q", units[0].Name, units[0].Scope)
+	}
+}
+
+// TestKotlinAdapter_ComposableFunctionTypeReturn reads a function type behind
+// an annotation as the return type, so the helper keeps its asserting body.
+func TestKotlinAdapter_ComposableFunctionTypeReturn(t *testing.T) {
+	src := `class AppTest {
+    fun wrapper(x: Boolean): @Composable () -> Unit = { assertTrue(x) }
+
+    @Test
+    fun testWrapped() {
+        wrapper(true)
+    }
+}`
+	units, err := kotlin.NewAdapter().LocateTests([]byte(src), "AppTest.kt")
+	if err != nil {
+		t.Fatalf("LocateTests error: %v", err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("expected 1 unit, got %d: %+v", len(units), names(units))
+	}
+	got := units[0].Assertions
+	if len(got) != 1 || got[0] != "wrapper" {
+		t.Errorf("expected the one wrapper assertion, got %v", got)
+	}
+}
+
+// TestKotlinAdapter_HelperWithWhereClause recognizes a helper constrained by a
+// where clause, so its callers keep the helper's assertion.
+func TestKotlinAdapter_HelperWithWhereClause(t *testing.T) {
+	src := `class AppTest {
+    fun <T> same(a: T, b: T) where T : Comparable<T> { assertEquals(a, b) }
+
+    @Test
+    fun testSame() {
+        same(1, 1)
+    }
+}`
+	units, err := kotlin.NewAdapter().LocateTests([]byte(src), "AppTest.kt")
+	if err != nil {
+		t.Fatalf("LocateTests error: %v", err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("expected 1 unit, got %d: %+v", len(units), names(units))
+	}
+	got := units[0].Assertions
+	if len(got) != 1 || got[0] != "same" {
+		t.Errorf("expected the one same assertion, got %v", got)
+	}
+}
+
+// TestKotlinAdapter_DelegationEndsAfterLiteral keeps a literal behind `by`
+// from crossing the line break and taking the next declaration's brace.
+func TestKotlinAdapter_DelegationEndsAfterLiteral(t *testing.T) {
+	cases := []struct {
+		name  string
+		src   string
+		scope string
+	}{
+		{
+			name:  "test behind the literal",
+			src:   "class D(a: A) : A by a of \"x\"\n@Test fun next() { assertEquals(1, 1) }",
+			scope: "",
+		},
+		{
+			name:  "class behind the literal",
+			src:   "class A(a: X) : X by a of \"x\"\nclass B { @Test fun next() { assertEquals(1, 1) } }",
+			scope: "B",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := kotlin.NewAdapter().LocateTests([]byte(tc.src), "DTest.kt")
+			if err != nil {
+				t.Fatalf("LocateTests error: %v", err)
+			}
+			if len(units) != 1 {
+				t.Fatalf("expected 1 unit, got %d: %+v", len(units), names(units))
+			}
+			if units[0].Name != "next" || units[0].Scope != tc.scope {
+				t.Errorf("expected name=next scope=%q, got name=%q scope=%q", tc.scope, units[0].Name, units[0].Scope)
+			}
+		})
+	}
+}

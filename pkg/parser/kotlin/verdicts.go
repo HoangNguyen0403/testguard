@@ -171,13 +171,14 @@ func findKotlinClassBody(src string, start int) int {
 	return fallback
 }
 
-// skipKotlinAnnotation skips an annotation and its optional arguments.
+// skipKotlinAnnotation skips an annotation and its optional arguments. Only a
+// parenthesis directly behind the name belongs to the annotation; one behind
+// white space starts a function type such as `@Composable () -> Unit`.
 func skipKotlinAnnotation(src string, i int) int {
 	i++
 	for i < len(src) && (isIdentPart(src[i]) || src[i] == '.' || src[i] == ':') {
 		i++
 	}
-	i = skipWhitespaceAndComments(src, i)
 	if i < len(src) && src[i] == '(' {
 		if end := findMatchingParen(src, i); end >= 0 {
 			return end + 1

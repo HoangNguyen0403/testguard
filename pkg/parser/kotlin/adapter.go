@@ -1119,42 +1119,47 @@ func skipKotlinWhereClause(src string, start int) int {
 	}
 }
 
-// skipKotlinDelegationExpression reads a delegated call before a supertype comma.
+// skipKotlinDelegationExpression reads the expression behind a delegated
+// supertype. Kotlin never reads a brace there as a lambda, so the first brace
+// outside brackets starts the class body. A line break ends it unless the next
+// token is a brace, a comma, or a continuation operator.
 func skipKotlinDelegationExpression(src string, start int) int {
+	n := len(src)
 	i := skipWhitespaceAndComments(src, start)
-	_, _, end := readIdent(src, i)
-	if end == i {
+	if i >= n {
 		return start
 	}
-	i = end
-	for {
-		i = skipWhitespaceAndComments(src, i)
-		if i < len(src) && src[i] == '<' {
-			end, ok := scanTypeArgumentList(src, i)
-			if !ok {
-				return start
-			}
-			i = end + 1
+	for i < n {
+		if next := skipCommentsAndStrings(src, i); next != i {
+			i = next
 			continue
 		}
-		if i < len(src) && src[i] == '(' {
-			end := findMatchingParen(src, i)
+		switch src[i] {
+		case '{', ',', ';', ')', ']', '}':
+			return i
+		case '(', '[':
+			end := matchingDelimiter(src, i)
 			if end < 0 {
 				return start
 			}
 			i = end + 1
 			continue
-		}
-		if i < len(src) && src[i] == '.' {
-			_, _, end = readIdent(src, skipWhitespaceAndComments(src, i+1))
-			if end == i+1 {
-				return start
+		case '<':
+			if end, ok := scanTypeArgumentList(src, i); ok {
+				i = end + 1
+				continue
 			}
-			i = end
-			continue
+		case '\n':
+			next := skipWhitespaceAndComments(src, i+1)
+			if next < n && (src[next] == '{' || src[next] == ',' || continuesExpression(src, next)) {
+				i = next
+				continue
+			}
+			return i
 		}
-		return i
+		i++
 	}
+	return n
 }
 
 // kotlinFunctionBodyMarker finds a body marker after a function signature.
