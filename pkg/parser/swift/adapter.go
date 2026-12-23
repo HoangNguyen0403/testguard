@@ -802,6 +802,19 @@ func swiftTypeHeader(src string, start int) (int, []string) {
 		if inParents && angle == 0 && isIdentStart(src[i]) {
 			_, name, end := readIdent(src, i)
 			if name != "" {
+				for {
+					dot := skipWhitespaceAndComments(src, end)
+					if dot >= len(src) || src[dot] != '.' {
+						break
+					}
+					next := skipWhitespaceAndComments(src, dot+1)
+					_, part, partEnd := readIdent(src, next)
+					if part == "" {
+						break
+					}
+					name += "." + part
+					end = partEnd
+				}
 				parents = append(parents, name)
 				i = end
 				continue

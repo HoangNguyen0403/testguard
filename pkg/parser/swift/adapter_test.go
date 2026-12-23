@@ -123,6 +123,14 @@ class Second: First {}
 class Child: First { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
 		{name: "test-case-like parent cycle proves nothing", source: `class ATests: BTests {}
 class BTests: ATests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "qualified declared protocol parent is not a test-case proof", source: `enum Support { protocol ServiceTests {} }
+class Fake: Support
+    . ServiceTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "qualified declared XCTest parent proves test case", source: `enum Support { class BaseTests: XCTestCase {} }
+class Real: Support.BaseTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "qualified XCTestCase parent proves test case", source: `class Qualified: XCTest.XCTestCase { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "qualified undeclared test parent proves by name", source: `class Foreign: OtherModule.SharedTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "generic parent arguments are not parent names", source: `class Generic: Base<Support.BaseTests> { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
 		{name: "unknown nested extension stays uncertain", source: `class LoginTests: XCTestCase { }
 extension LoginTests.Unknown { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
 		{name: "calls ignore comments", source: "@Test func a() {\n // check() later\n render() /* open() */\n}", found: true, want: parser.TestUnit{Name: "a", Calls: []string{"render"}}},
