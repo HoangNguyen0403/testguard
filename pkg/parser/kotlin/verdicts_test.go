@@ -360,6 +360,21 @@ class MySpec : FunSpec({
 			testName: "ignored",
 			want:     true,
 		},
+		{
+			name: "bracketed Disabled class annotation",
+			src: `@[Disabled Suppress("x")]
+class A { @Test fun a() {} }`,
+			testName: "a",
+			want:     true,
+		},
+		{
+			name: "bracketed Nested and Disabled inner class annotations",
+			src: `class A {
+    @[Nested Disabled] inner class B { @Test fun a() {} }
+}`,
+			testName: "a",
+			want:     true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -465,6 +480,37 @@ func TestKotlinAdapter_FunctionAnnotationComments(t *testing.T) {
 			testName:       "k13",
 			wantDiscovered: true,
 			wantCalls:      []string{"render"},
+		},
+		{
+			name:     "bracketed Test and Disabled",
+			src:      "@[Test Disabled] fun a() {}",
+			testName: "a",
+		},
+		{
+			name:     "bracketed Disabled with argument and Test",
+			src:      `@[Disabled("x") Test] fun a() {}`,
+			testName: "a",
+		},
+		{
+			name:           "bracketed Test and DisplayName with bracket in argument",
+			src:            `@[Test DisplayName("a ] b")] fun a() {}`,
+			testName:       "a",
+			wantDiscovered: true,
+			wantEmpty:      true,
+		},
+		{
+			name:           "single bracketed Test",
+			src:            `@[Test] fun a() { render() }`,
+			testName:       "a",
+			wantDiscovered: true,
+			wantCalls:      []string{"render"},
+		},
+		{
+			name:           "bracketed Suppress then Test",
+			src:            `@[Suppress("x")] @Test fun a() {}`,
+			testName:       "a",
+			wantDiscovered: true,
+			wantEmpty:      true,
 		},
 	}
 

@@ -443,64 +443,124 @@ type Annotation struct {
 	Ignored  bool
 }
 
-// parseAnnotationsBeforeFun parses any annotations between lastToken and funOffset.
+// parseAnnotationsBeforeFun parses annotations between start and end, including
+// every annotation in Kotlin's @[...] use-site syntax.
 func parseAnnotationsBeforeFun(src string, start, end int) []Annotation {
 	var annos []Annotation
-	i := start
-	for i < end {
+	for i := start; i < end; {
 		i = skipWhitespaceAndComments(src, i)
 		if i >= end {
 			break
 		}
-		if src[i] == '@' {
-			annoStart := i
-			i++ // skip '@'
-			if i < end && src[i] == '[' {
-				// @[...] syntax in Kotlin
-				// Skip bracket for simplicity or parse inside
-				i++
-			}
-			// Read annotation identifier
-			nameStart := i
-			for i < end && (isIdentPart(src[i]) || src[i] == '.') {
-				i++
-			}
-			annoName := src[nameStart:i]
-			// Short name without package
-			shortName := annoName
-			if dot := strings.LastIndex(annoName, "."); dot >= 0 {
-				shortName = annoName[dot+1:]
-			}
-
-			// Check for argument list: (...)
-			hasArgs := false
-			argsContent := ""
-			k := skipWhitespaceAndComments(src, i)
-			if k < end && src[k] == '(' {
-				closingParen := findMatchingParen(src, k)
-				if closingParen != -1 && closingParen <= end {
-					hasArgs = true
-					argsContent = src[k+1 : closingParen]
-					i = closingParen + 1
-				}
-			}
-
-			anno := Annotation{
-				Name: shortName,
-				Raw:  src[annoStart:i],
-			}
-			if shortName == "Ignore" || shortName == "Disabled" {
-				anno.Ignored = true
-			}
-			if shortName == "Test" && hasArgs && strings.Contains(argsContent, "expected") {
-				anno.Expected = true
-			}
-			annos = append(annos, anno)
+		if src[i] != '@' {
+			i++
 			continue
+		}
+
+		annoStart := i
+		nameStart := i + 1
+		if nameStart < end && src[nameStart] == '[' {
+			closeBracket := findMatchingBracket(src, nameStart)
+			if closeBracket >= 0 && closeBracket < end {
+				for j := nameStart + 1; j < closeBracket; {
+					j = skipWhitespaceAndComments(src, j)
+					if j >= closeBracket {
+						break
+					}
+					itemStart := j
+					if src[j] == '@' {
+						j++
+					}
+					anno, next := parseAnnotation(src, itemStart, j, closeBracket)
+					if next <= j {
+						j = itemStart + 1
+						continue
+					}
+					if anno.Name != "" {
+						annos = append(annos, anno)
+					}
+					j = next
+				}
+				i = closeBracket + 1
+				continue
+			}
+		}
+
+		anno, next := parseAnnotation(src, annoStart, nameStart, end)
+		if next <= nameStart {
+			i++
+			continue
+		}
+		if anno.Name != "" {
+			annos = append(annos, anno)
+		}
+		i = next
+	}
+	return annos
+}
+
+func parseAnnotation(src string, annoStart, nameStart, end int) (Annotation, int) {
+	i := nameStart
+	for i < end && (isIdentPart(src[i]) || src[i] == '.') {
+		i++
+	}
+	if i == nameStart {
+		return Annotation{}, i
+	}
+
+	annoName := src[nameStart:i]
+	shortName := annoName
+	if dot := strings.LastIndex(annoName, "."); dot >= 0 {
+		shortName = annoName[dot+1:]
+	}
+
+	hasArgs := false
+	argsContent := ""
+	k := skipWhitespaceAndComments(src, i)
+	if k < end && src[k] == '(' {
+		closingParen := findMatchingParen(src, k)
+		if closingParen >= 0 && closingParen < end {
+			hasArgs = true
+			argsContent = src[k+1 : closingParen]
+			i = closingParen + 1
+		}
+	}
+
+	anno := Annotation{
+		Name: shortName,
+		Raw:  src[annoStart:i],
+	}
+	if shortName == "Ignore" || shortName == "Disabled" {
+		anno.Ignored = true
+	}
+	if shortName == "Test" && hasArgs && strings.Contains(argsContent, "expected") {
+		anno.Expected = true
+	}
+	return anno, i
+}
+
+func findMatchingBracket(src string, open int) int {
+	if open < 0 || open >= len(src) || src[open] != '[' {
+		return -1
+	}
+	depth := 0
+	for i := open; i < len(src); {
+		if next, _ := skipCommentOrString(src, i); next != i {
+			i = next
+			continue
+		}
+		switch src[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
 		}
 		i++
 	}
-	return annos
+	return -1
 }
 
 type scopeEntry struct {
