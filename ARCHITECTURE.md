@@ -277,10 +277,12 @@ absences below are deliberate, reviewed misses rather than guarantees.
   loop is one unit regardless of runtime case count. Generic JSX elements with a balanced type-argument list
   before their attributes (`<Table<{ n: number }> … />`) are parsed; a genuinely malformed generic element
   still fails closed. Structural validation balances `()[]{}` only — `<`/`>` generics are not
-  balance-checked outside JSX tags — and a regex literal containing braces or a backtick inside a template
-  interpolation fails closed rather than truncating silently. Playwright implicit waits (`page.waitForURL`,
-  `waitForSelector`, `waitForResponse`) are not credited as assertions, so a test whose only verification is
-  such a wait receives a `no_check_found` Advisory note.
+  balance-checked outside JSX tags. Right behind a `)`, neither a regular expression
+  (``if (x) /[`)]/.test(y)``) nor an element (`if (x) <b>it's</b>`) is recognised; a quote, backtick or
+  unpaired bracket in it then makes the file unreadable (`parse_failed`). In files that can hold JSX,
+  `<T>(value: T) => T` is read as type parameters unless a closing tag `</T>` follows later in the file.
+  Playwright implicit waits (`page.waitForURL`, `waitForSelector`, `waitForResponse`) are not credited as
+  assertions, so a test whose only verification is such a wait receives a `no_check_found` Advisory note.
 - **Nested-function assertions are credited lexically, with no execution-reachability guarantee.** An
   assertion textually inside a nested function counts as verification for its test whether the function is
   invoked by name, passed as a callback, passed by reference, aliased, used as a promise executor, rendered
