@@ -1245,7 +1245,7 @@ func suiteTypeFromRunnerExpr(expr ast.Expr, localTypes map[*ast.Object]string) s
 }
 
 // sameFileSuiteRunnerTypes returns suite types that a test function of this file passes to testify's Run.
-// It follows only new(T), &T{}, and locals directly assigned either form.
+// It follows only new(T), &T{}, and locals directly assigned either form, and descends into function literals only when directly called or passed as call arguments; stored literals remain opaque.
 // Runners in helpers or in another file, and indirect constructors, prove nothing, so their methods remain uncertain.
 func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[string]bool {
 	runners := make(map[string]bool)
@@ -1260,8 +1260,11 @@ func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[stri
 		}
 
 		localTypes := make(map[*ast.Object]string)
+		calledLiterals := make(map[*ast.FuncLit]bool)
 		ast.Inspect(fn.Body, func(node ast.Node) bool {
 			switch value := node.(type) {
+			case *ast.FuncLit:
+				return calledLiterals[value]
 			case *ast.AssignStmt:
 				if len(value.Lhs) != 1 || len(value.Rhs) != 1 {
 					return true
@@ -1279,6 +1282,14 @@ func sameFileSuiteRunnerTypes(fileAST *ast.File, imports importContext) map[stri
 					localTypes[name.Obj] = suiteTypeFromRunnerExpr(value.Values[i], localTypes)
 				}
 			case *ast.CallExpr:
+				if literal, ok := value.Fun.(*ast.FuncLit); ok {
+					calledLiterals[literal] = true
+				}
+				for _, arg := range value.Args {
+					if literal, ok := arg.(*ast.FuncLit); ok {
+						calledLiterals[literal] = true
+					}
+				}
 				selector, ok := value.Fun.(*ast.SelectorExpr)
 				if !ok || selector.Sel.Name != "Run" || len(value.Args) < 2 {
 					return true
