@@ -44,12 +44,13 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	}
 	lines := strings.Split(src, "\n")
 	lineOffsets := computeLineOffsets(lines)
+	masked, classes, skippedBlocks := analyzeKotlinSource(src)
 
 	// Step 1: Discover helpers in the file that contain assertions
-	helperMap := findAssertingHelpers(src)
+	helperMap := findAssertingHelpers(src, masked)
 
 	// Step 2: Parse test units
-	units := parseKotlinUnits(src, lineOffsets, filePath, helperMap)
+	units := parseKotlinUnits(src, masked, lineOffsets, filePath, helperMap, classes, skippedBlocks)
 
 	return units, nil
 }
@@ -442,64 +443,124 @@ type Annotation struct {
 	Ignored  bool
 }
 
-// parseAnnotationsBeforeFun parses any annotations between lastToken and funOffset.
+// parseAnnotationsBeforeFun parses annotations between start and end, including
+// every annotation in Kotlin's @[...] use-site syntax.
 func parseAnnotationsBeforeFun(src string, start, end int) []Annotation {
 	var annos []Annotation
-	i := start
-	for i < end {
+	for i := start; i < end; {
 		i = skipWhitespaceAndComments(src, i)
 		if i >= end {
 			break
 		}
-		if src[i] == '@' {
-			annoStart := i
-			i++ // skip '@'
-			if i < end && src[i] == '[' {
-				// @[...] syntax in Kotlin
-				// Skip bracket for simplicity or parse inside
-				i++
-			}
-			// Read annotation identifier
-			nameStart := i
-			for i < end && (isIdentPart(src[i]) || src[i] == '.') {
-				i++
-			}
-			annoName := src[nameStart:i]
-			// Short name without package
-			shortName := annoName
-			if dot := strings.LastIndex(annoName, "."); dot >= 0 {
-				shortName = annoName[dot+1:]
-			}
-
-			// Check for argument list: (...)
-			hasArgs := false
-			argsContent := ""
-			k := skipWhitespaceAndComments(src, i)
-			if k < end && src[k] == '(' {
-				closingParen := findMatchingParen(src, k)
-				if closingParen != -1 && closingParen <= end {
-					hasArgs = true
-					argsContent = src[k+1 : closingParen]
-					i = closingParen + 1
-				}
-			}
-
-			anno := Annotation{
-				Name: shortName,
-				Raw:  src[annoStart:i],
-			}
-			if shortName == "Ignore" || shortName == "Disabled" {
-				anno.Ignored = true
-			}
-			if shortName == "Test" && hasArgs && strings.Contains(argsContent, "expected") {
-				anno.Expected = true
-			}
-			annos = append(annos, anno)
+		if src[i] != '@' {
+			i++
 			continue
+		}
+
+		annoStart := i
+		nameStart := i + 1
+		if nameStart < end && src[nameStart] == '[' {
+			closeBracket := findMatchingBracket(src, nameStart)
+			if closeBracket >= 0 && closeBracket < end {
+				for j := nameStart + 1; j < closeBracket; {
+					j = skipWhitespaceAndComments(src, j)
+					if j >= closeBracket {
+						break
+					}
+					itemStart := j
+					if src[j] == '@' {
+						j++
+					}
+					anno, next := parseAnnotation(src, itemStart, j, closeBracket)
+					if next <= j {
+						j = itemStart + 1
+						continue
+					}
+					if anno.Name != "" {
+						annos = append(annos, anno)
+					}
+					j = next
+				}
+				i = closeBracket + 1
+				continue
+			}
+		}
+
+		anno, next := parseAnnotation(src, annoStart, nameStart, end)
+		if next <= nameStart {
+			i++
+			continue
+		}
+		if anno.Name != "" {
+			annos = append(annos, anno)
+		}
+		i = next
+	}
+	return annos
+}
+
+func parseAnnotation(src string, annoStart, nameStart, end int) (Annotation, int) {
+	i := nameStart
+	for i < end && (isIdentPart(src[i]) || src[i] == '.') {
+		i++
+	}
+	if i == nameStart {
+		return Annotation{}, i
+	}
+
+	annoName := src[nameStart:i]
+	shortName := annoName
+	if dot := strings.LastIndex(annoName, "."); dot >= 0 {
+		shortName = annoName[dot+1:]
+	}
+
+	hasArgs := false
+	argsContent := ""
+	k := skipWhitespaceAndComments(src, i)
+	if k < end && src[k] == '(' {
+		closingParen := findMatchingParen(src, k)
+		if closingParen >= 0 && closingParen < end {
+			hasArgs = true
+			argsContent = src[k+1 : closingParen]
+			i = closingParen + 1
+		}
+	}
+
+	anno := Annotation{
+		Name: shortName,
+		Raw:  src[annoStart:i],
+	}
+	if shortName == "Ignore" || shortName == "Disabled" {
+		anno.Ignored = true
+	}
+	if shortName == "Test" && hasArgs && strings.Contains(argsContent, "expected") {
+		anno.Expected = true
+	}
+	return anno, i
+}
+
+func findMatchingBracket(src string, open int) int {
+	if open < 0 || open >= len(src) || src[open] != '[' {
+		return -1
+	}
+	depth := 0
+	for i := open; i < len(src); {
+		if next, _ := skipCommentOrString(src, i); next != i {
+			i = next
+			continue
+		}
+		switch src[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return i
+			}
 		}
 		i++
 	}
-	return annos
+	return -1
 }
 
 type scopeEntry struct {
@@ -507,7 +568,7 @@ type scopeEntry struct {
 	braceOpen int
 }
 
-func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap map[string]bool) []parser.TestUnit {
+func parseKotlinUnits(src, masked string, lineOffsets []int, filePath string, helperMap map[string]bool, classes, skippedBlocks []sourceRange) []parser.TestUnit {
 	var units []parser.TestUnit
 	n := len(src)
 
@@ -599,6 +660,11 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 							endLine := lineFromOffset(lineOffsets, closingBrace)
 
 							assertions := extractAssertions(body, helperMap, false)
+							emptyBody := parser.IsBlank(body)
+							var calls []string
+							if len(assertions) == 0 {
+								calls = kotlinCalls(masked[k+1 : closingBrace])
+							}
 
 							scopeStr := buildScope(scopeStack)
 							units = append(units, parser.TestUnit{
@@ -610,6 +676,9 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 								RawBody:    body,
 								Assertions: assertions,
 								Scope:      scopeStr,
+								EmptyBody:  emptyBody,
+								NeverRuns:  strings.HasPrefix(title, "!") || inSkippedRange(i, skippedBlocks) || classNeverRuns(i, classes),
+								Calls:      calls,
 							})
 
 							i = closingBrace + 1
@@ -624,8 +693,8 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 		if strings.HasPrefix(src[i:], "fun") && (i == 0 || !isIdentPart(src[i-1])) && (i+3 >= n || !isIdentPart(src[i+3])) {
 			funOffset := i
 			// Look backwards to find annotations
-			annoStart := findAnnotationStart(src, funOffset)
-			annos := parseAnnotationsBeforeFun(src, annoStart, funOffset)
+			annoStart := findAnnotationStart(masked, funOffset)
+			annos := parseAnnotationsBeforeFun(masked, annoStart, funOffset)
 
 			isTest := false
 			isIgnored := false
@@ -683,6 +752,11 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 									startLine := lineFromOffset(lineOffsets, funOffset)
 									endLine := lineFromOffset(lineOffsets, closeBrace)
 									assertions := extractAssertions(body, helperMap, hasExpected)
+									declLine := declarationLine(lineOffsets, masked, funOffset, startLine)
+									var calls []string
+									if len(assertions) == 0 {
+										calls = kotlinCalls(masked[p+1 : closeBrace])
+									}
 									scopeStr := buildScope(scopeStack)
 
 									meta := make(map[string]string)
@@ -702,6 +776,10 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 										Assertions: assertions,
 										Scope:      scopeStr,
 										Meta:       meta,
+										EmptyBody:  parser.IsBlank(body),
+										NeverRuns:  classNeverRuns(funOffset, classes),
+										Calls:      calls,
+										DeclLine:   declLine,
 									})
 								}
 								i = closeBrace + 1
@@ -714,6 +792,11 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 								startLine := lineFromOffset(lineOffsets, funOffset)
 								endLine := lineFromOffset(lineOffsets, bodyEnd)
 								assertions := extractAssertions(body, helperMap, hasExpected)
+								declLine := declarationLine(lineOffsets, masked, funOffset, startLine)
+								var calls []string
+								if len(assertions) == 0 {
+									calls = kotlinCalls(masked[bodyStart:bodyEnd])
+								}
 								scopeStr := buildScope(scopeStack)
 
 								meta := make(map[string]string)
@@ -733,6 +816,10 @@ func parseKotlinUnits(src string, lineOffsets []int, filePath string, helperMap 
 									Assertions: assertions,
 									Scope:      scopeStr,
 									Meta:       meta,
+									EmptyBody:  false,
+									NeverRuns:  classNeverRuns(funOffset, classes),
+									Calls:      calls,
+									DeclLine:   declLine,
 								})
 							}
 							i = bodyEnd
@@ -765,15 +852,7 @@ func findAnnotationStart(src string, funOffset int) int {
 	i := funOffset - 1
 	lastGood := funOffset
 	for i >= 0 {
-		// A standalone line comment above the declaration must be stepped over
-		// whole; its text can otherwise be mistaken for an annotation, which
-		// would make the next real test look ignored or disabled.
 		if src[i] == '\n' {
-			lineStart := strings.LastIndexByte(src[:i], '\n') + 1
-			if trimmed := strings.TrimSpace(src[lineStart:i]); strings.HasPrefix(trimmed, "//") {
-				i = lineStart - 1
-				continue
-			}
 			i--
 			continue
 		}
@@ -1174,7 +1253,7 @@ func dedupeStrings(in []string) []string {
 }
 
 // findAssertingHelpers scans the whole file for helper functions (not tests) that contain assertions.
-func findAssertingHelpers(src string) map[string]bool {
+func findAssertingHelpers(src, masked string) map[string]bool {
 	helpers := make(map[string]bool)
 	n := len(src)
 
@@ -1188,8 +1267,8 @@ func findAssertingHelpers(src string) map[string]bool {
 
 		if strings.HasPrefix(src[i:], "fun") && (i == 0 || !isIdentPart(src[i-1])) && (i+3 >= n || !isIdentPart(src[i+3])) {
 			funOffset := i
-			annoStart := findAnnotationStart(src, funOffset)
-			annos := parseAnnotationsBeforeFun(src, annoStart, funOffset)
+			annoStart := findAnnotationStart(masked, funOffset)
+			annos := parseAnnotationsBeforeFun(masked, annoStart, funOffset)
 
 			isTest := false
 			for _, a := range annos {

@@ -247,11 +247,11 @@ func TestPrecisionCorpus(t *testing.T) {
 
 		// --- Go: positive cases ---
 		{name: "Go: zero assertions", dir: "testdata/corpus/go_zero_assert",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "no_assert_test.go", Line: 5}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "no_assert_test.go", Line: 5}}},
 		{name: "Go: hollow shadowed helper", dir: "testdata/corpus/go_hollow_shadow",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "shadow_test.go", Line: 9}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "shadow_test.go", Line: 9}}},
 		{name: "Go: setup-only test drops its result", dir: "testdata/corpus/go_package_helper_negative",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "pkg_setup_test.go", Line: 5}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "pkg_setup_test.go", Line: 5}}},
 		{name: "Go: duplicate table rows", dir: "testdata/corpus/go_table_duplicate",
 			expected: []expectedFinding{{RuleID: "GUARD-GO-03", Severity: sevAdvisory, Path: "table_duplicate_test.go", Line: 12}}},
 		// Both copies are analysed. Only the domain/ copy can fire GUARD-GO-01
@@ -294,9 +294,9 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "Dart: interpolated and raw strings keep tests intact", dir: "testdata/corpus/dart_interpolation_negative",
 			analyzedTests: 8},
 		{name: "Dart: zero assertions", dir: "testdata/corpus/dart_zero_assert",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "empty_test.dart", Line: 4}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "empty_test.dart", Line: 4}}},
 		{name: "Dart: hollow text-only helper", dir: "testdata/corpus/dart_hollow_helper",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "hollow_test.dart", Line: 8}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "hollow_test.dart", Line: 8}}},
 		{name: "Dart: seed echo", dir: "testdata/corpus/dart_seed_echo_positive",
 			expected: []expectedFinding{{RuleID: "GUARD-DART-SEED-ECHO", Severity: sevWarning, Path: "seed_echo_test.dart", Line: 5}}},
 		{name: "Dart: seed echo negative", dir: "testdata/corpus/dart_seed_echo_negative"},
@@ -321,15 +321,15 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "TS: mocking latency helper stays existence-only", dir: "testdata/corpus/ts_mock_latency",
 			expected: []expectedFinding{{RuleID: "GUARD-TS-EXISTENCE-ONLY", Severity: sevAdvisory, Path: "mock.test.ts", Line: 1}}},
 		{name: "TS: commented-out helper declaration", dir: "testdata/corpus/ts_comment_helper_zero",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "comment_helper.test.ts", Line: 4}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "comment_helper.test.ts", Line: 4}}},
 		{name: "TS: empty body", dir: "testdata/corpus/ts_empty_body",
 			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "empty.test.ts", Line: 1}}},
 		{name: "TS: render-only test", dir: "testdata/corpus/ts_render_only",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "render.test.tsx", Line: 1}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "render.test.tsx", Line: 1}}},
 		{name: "TS: hollow text-only helper", dir: "testdata/corpus/ts_hollow_helper",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "hollow.test.ts", Line: 5}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "hollow.test.ts", Line: 5}}},
 		{name: "TS: hollow shadowed helper", dir: "testdata/corpus/ts_hollow_shadow",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "shadow.test.ts", Line: 5}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "shadow.test.ts", Line: 5}}},
 		{name: "TS: real timer sleep", dir: "testdata/corpus/ts_real_sleep",
 			expected: []expectedFinding{{RuleID: "GUARD-REACT-02", Severity: sevWarning, Path: "sleep.test.ts", Line: 2}}},
 		{name: "TS: snapshot only", dir: "testdata/corpus/ts_snapshot_only",
@@ -377,9 +377,9 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "TS: weak oracle family", dir: "testdata/corpus/ts_weak_oracles",
 			expected: []expectedFinding{
 				{RuleID: "GUARD-UNIV-FOCUS", Severity: sevWarning, Path: "weak.test.ts", Line: 38},
-				{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "weak.test.ts", Line: 4},
-				{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "weak.test.ts", Line: 47},
-				{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "weak.test.ts", Line: 51},
+				{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "weak.test.ts", Line: 4},
+				{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "weak.test.ts", Line: 47},
+				{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "weak.test.ts", Line: 51},
 				{RuleID: "GUARD-UNIV-01", Severity: sevWarning, Path: "weak.test.ts", Line: 51},
 				{RuleID: "GUARD-TS-EXISTENCE-ONLY", Severity: sevAdvisory, Path: "weak.test.ts", Line: 9},
 				{RuleID: "GUARD-TS-CATCH-ONLY", Severity: sevWarning, Path: "weak.test.ts", Line: 15},
@@ -388,7 +388,7 @@ func TestPrecisionCorpus(t *testing.T) {
 				{RuleID: "GUARD-TS-SELF-MOCK", Severity: sevWarning, Path: "weak.test.ts", Line: 33},
 			}},
 		{name: "TS: assertion libs", dir: "testdata/corpus/ts_assertion_libs",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "libs.test.ts", Line: 44}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "libs.test.ts", Line: 44}}},
 		// F3 regression: chai/sinon-chai/chai-as-promised getters, testdouble
 		// verify, Angular HttpTestingController verify and typed helpers all
 		// count as verification.
@@ -399,7 +399,7 @@ func TestPrecisionCorpus(t *testing.T) {
 			analyzedTests: 1},
 		// F3 precision: a locally shadowed `verify` is not a library assertion.
 		{name: "TS: shadowed verify is not credited", dir: "testdata/corpus/ts_shadowed_verify_positive",
-			expected:      []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "shadowed.test.ts", Line: 1}},
+			expected:      []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "shadowed.test.ts", Line: 1}},
 			analyzedTests: 1},
 		// F1 regression: hooks, test.use/configure/setTimeout must not become tests.
 		{name: "TS: Playwright hooks are not tests", dir: "testdata/corpus/ts_playwright_hooks_negative",
@@ -416,9 +416,9 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "TS: dynamic titles and specify are declarations", dir: "testdata/corpus/ts_dynamic_titles_negative",
 			analyzedTests: 17},
 		// N3 negative control: an unevaluated dynamic title still declares exactly
-		// one analysable test, and a hollow one stays a zero-assertion blocker.
+		// one analysable test, and a hollow one still earns a zero-assertion note.
 		{name: "TS: hollow dynamic-title test is analysed", dir: "testdata/corpus/ts_dynamic_hollow_title_positive",
-			expected:      []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "hollow.test.ts", Line: 3}},
+			expected:      []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "hollow.test.ts", Line: 3}},
 			analyzedTests: 1},
 		// Naming guard: expression titles (identifier, concatenation, interpolated
 		// template) are not judged by their unevaluated source text.
@@ -434,7 +434,7 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "TS: JSX attribute handler reference is credited", dir: "testdata/corpus/ts_jsx_attribute_handler_negative",
 			analyzedTests: 3},
 		{name: "TS: nested assertion credit boundary", dir: "testdata/corpus/ts_jsx_string_mention_positive",
-			expected:      []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "stringmention.test.tsx", Line: 10}},
+			expected:      []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "stringmention.test.tsx", Line: 10}},
 			analyzedTests: 2},
 		// R4-1 regression: a component declared in the test and used only as a JSX
 		// tag is credited; the Shell test keeps its genuine existence-only advisory.
@@ -479,7 +479,7 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "TS: unterminated body is a parse failure", dir: "testdata/corpus/ts_unterminated_body_parse_failed",
 			parseFailure: true},
 		{name: "TS: JSX text render only", dir: "testdata/corpus/ts_jsx_text_render_only",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "jsx_text.test.tsx", Line: 3}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "jsx_text.test.tsx", Line: 3}}},
 		{name: "TS: JSX text asserted", dir: "testdata/corpus/ts_jsx_text_asserted"},
 		{name: "NestJS: pass-through controller echo", dir: "testdata/corpus/nest_controller_echo_assigned",
 			expected: []expectedFinding{{RuleID: "GUARD-NEST-01", Severity: sevWarning, Path: "orders.controller.spec.ts", Line: 1}}},
@@ -513,7 +513,7 @@ func TestPrecisionCorpus(t *testing.T) {
 		{name: "Kotlin: adapter assertions recognized", dir: "testdata/corpus/kt_adapter_positive",
 			expected: []expectedFinding{{RuleID: "GUARD-UNIV-SKIP", Severity: sevWarning, Path: "KotlinAdapterTest.kt", Line: 44}}},
 		{name: "Kotlin: zero assertion", dir: "testdata/corpus/kt_adapter_zero_positive",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "KotlinAdapterTest.kt", Line: 7}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "KotlinAdapterTest.kt", Line: 7}}},
 		{name: "Swift: timeout", dir: "testdata/corpus/swift_timeout_positive",
 			expected: []expectedFinding{{RuleID: "GUARD-SWIFT-01", Severity: sevAdvisory, Path: "TimeoutTests.swift", Line: 4}}},
 		{name: "Swift: timeout negative", dir: "testdata/corpus/swift_timeout_negative"},
@@ -521,12 +521,12 @@ func TestPrecisionCorpus(t *testing.T) {
 			expected: []expectedFinding{{RuleID: "GUARD-UNIV-SKIP", Severity: sevWarning, Path: "AdapterTests.swift", Line: 21}}},
 		{name: "Swift: zero assertions", dir: "testdata/corpus/swift_adapter_zero_positive",
 			expected: []expectedFinding{
-				{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "AdapterTests.swift", Line: 5},
-				{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "AdapterTests.swift", Line: 10},
+				{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "AdapterTests.swift", Line: 5},
+				{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "AdapterTests.swift", Line: 10},
 			}},
 		{name: "Swift: performance measure counts as verification", dir: "testdata/corpus/swift_performance_measure"},
 		{name: "Swift: empty performance block", dir: "testdata/corpus/swift_performance_empty",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "PerformanceTests.swift", Line: 4}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "PerformanceTests.swift", Line: 4}}},
 
 		// --- Anti-Slop Phase 2 Rules & Fixtures ---
 		{name: "Universal: identity fixture Dart positive", dir: "testdata/corpus/univ_identity_dart_positive",
@@ -548,7 +548,7 @@ func TestPrecisionCorpus(t *testing.T) {
 			expected: []expectedFinding{{RuleID: "GUARD-TS-DUAL-EXT", Severity: sevWarning, Path: "twin.test.js", Line: 1}}},
 		{name: "TypeScript: dual extension negative", dir: "testdata/corpus/ts_dual_ext_negative"},
 		{name: "Dart: arrow body zero assertions positive", dir: "testdata/corpus/dart_arrow_zero_positive",
-			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevBlocker, Path: "arrow_test.dart", Line: 4}}},
+			expected: []expectedFinding{{RuleID: "GUARD-UNIV-ZERO", Severity: sevAdvisory, Path: "arrow_test.dart", Line: 4}}},
 
 		// --- Discovery scope ---
 		{name: "Scope: linked-worktree and vendor exclusions", dir: "testdata/corpus/scope_exclusions",
@@ -699,15 +699,16 @@ func TestPrecisionCorpus(t *testing.T) {
 				}
 			}
 
-			// Catalog parity: every emitted rule and severity must be documented.
+			// Catalog parity: every emitted rule and severity must be documented,
+			// either as the rule's highest severity or as one it also reports.
 			for _, f := range res.Report.Findings {
 				doc, known := catalogByID[f.RuleID]
 				if !known {
 					t.Errorf("rule %s is emitted by the engine but missing from the catalog", f.RuleID)
 					continue
 				}
-				if f.Severity != doc.Severity {
-					t.Errorf("rule %s emits severity %s but the catalog documents %s", f.RuleID, f.Severity, doc.Severity)
+				if !catalogReportsSeverity(doc, f.Severity) {
+					t.Errorf("rule %s emits severity %s but the catalog documents %s%s", f.RuleID, f.Severity, doc.Severity, alsoReportsSuffix(doc))
 				}
 			}
 
@@ -813,6 +814,32 @@ func TestPrecisionCorpus(t *testing.T) {
 	}
 }
 
+// catalogReportsSeverity reports whether the catalog documents severity for a
+// rule, either as its highest severity or as a lower one it also reports.
+func catalogReportsSeverity(doc docs.RuleDoc, severity models.Severity) bool {
+	if doc.Severity == severity {
+		return true
+	}
+	for _, also := range doc.AlsoReports {
+		if also == severity {
+			return true
+		}
+	}
+	return false
+}
+
+// alsoReportsSuffix renders the lower severities for a mismatch message.
+func alsoReportsSuffix(doc docs.RuleDoc) string {
+	if len(doc.AlsoReports) == 0 {
+		return ""
+	}
+	labels := make([]string, 0, len(doc.AlsoReports))
+	for _, also := range doc.AlsoReports {
+		labels = append(labels, string(also))
+	}
+	return " (also " + strings.Join(labels, ", ") + ")"
+}
+
 // TestCatalogSeveritiesMatchEmittedSeverities pins the severity ladder for rules
 // whose documentation changed during the accuracy overhaul.
 func TestCatalogSeveritiesMatchEmittedSeverities(t *testing.T) {
@@ -832,6 +859,20 @@ func TestCatalogSeveritiesMatchEmittedSeverities(t *testing.T) {
 		}
 		if doc.Severity != want {
 			t.Errorf("expected %s severity %s, got %s", ruleID, want, doc.Severity)
+		}
+	}
+
+	// Only the zero-assertion rule reports a second, lower severity; every other
+	// rule keeps a single documented severity.
+	for _, doc := range docs.AllRules() {
+		if doc.ID == "GUARD-UNIV-ZERO" {
+			if len(doc.AlsoReports) != 1 || doc.AlsoReports[0] != models.SeverityAdvisory {
+				t.Errorf("expected GUARD-UNIV-ZERO to also report exactly [Advisory], got %v", doc.AlsoReports)
+			}
+			continue
+		}
+		if len(doc.AlsoReports) != 0 {
+			t.Errorf("expected %s to report a single severity, got also_reports %v", doc.ID, doc.AlsoReports)
 		}
 	}
 }

@@ -45,7 +45,11 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	lines := strings.Split(src, "\n")
 	lineOffsets := computeLineOffsets(lines)
 
-	decls := scanSwiftDecls(src, lineOffsets)
+	masked := parser.Mask(src, func(i int) int {
+		end, _ := skipCommentOrQuoted(src, i)
+		return end
+	})
+	decls := scanSwiftDecls(src, masked, lineOffsets)
 
 	// Same-file asserting helpers: a declaration that is not itself a test but
 	// asserts directly stands in for an assertion at its call site.
@@ -58,17 +62,26 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 
 	var units []parser.TestUnit
 	for _, d := range decls {
-		if !d.isTest || d.disabled || isFirstStatementXCTSkip(d.body) {
+		if !d.isTest || d.disabledTest || isFirstStatementXCTSkip(d.body) {
 			continue
+		}
+		assertions := extractSwiftAssertions(d.body, helperMap)
+		var calls []string
+		if len(assertions) == 0 {
+			calls = parser.ListCalls(masked[d.bodyStart:d.bodyEnd], parser.CallSyntaxSwift)
 		}
 		units = append(units, parser.TestUnit{
 			Name:       d.name,
 			FilePath:   filePath,
 			StartLine:  d.startLine,
+			DeclLine:   d.declLine,
 			EndLine:    d.endLine,
 			Kind:       "unit",
 			RawBody:    d.body,
-			Assertions: extractSwiftAssertions(d.body, helperMap),
+			EmptyBody:  d.emptyCertain,
+			NeverRuns:  d.neverRuns,
+			Calls:      calls,
+			Assertions: assertions,
 			Scope:      d.scope,
 		})
 	}
@@ -411,8 +424,12 @@ func readIdent(src string, start int) (string, string, int) {
 }
 
 type scopeEntry struct {
-	name  string
-	depth int
+	name     string
+	fullName string
+	depth    int
+	parents  []string
+	disabled bool
+	eligible bool
 }
 
 func buildScope(stack []scopeEntry) string {
@@ -442,6 +459,10 @@ func parseSwiftAttributes(src string, start, end int) []SwiftAttribute {
 		if i >= end {
 			break
 		}
+		if next, _ := skipCommentOrString(src, i); next != i {
+			i = next
+			continue
+		}
 		if src[i] == '@' {
 			attrStart := i
 			i++
@@ -470,8 +491,11 @@ func parseSwiftAttributes(src string, start, end int) []SwiftAttribute {
 				break
 			}
 			attrName := attrPath
-			if attrPath == "Testing.Test" {
+			switch attrPath {
+			case "Testing.Test":
 				attrName = "Test"
+			case "Testing.Suite":
+				attrName = "Suite"
 			}
 
 			hasArgs := false
@@ -490,7 +514,7 @@ func parseSwiftAttributes(src string, start, end int) []SwiftAttribute {
 				Name: attrName,
 				Raw:  src[attrStart:i],
 			}
-			if attrName == "Test" && hasArgs && strings.Contains(argsContent, ".disabled") {
+			if (attrName == "Test" || attrName == "Suite") && hasArgs && hasTopLevelDisabled(argsContent) {
 				attr.Disabled = true
 			}
 			attrs = append(attrs, attr)
@@ -501,19 +525,62 @@ func parseSwiftAttributes(src string, start, end int) []SwiftAttribute {
 	return attrs
 }
 
+// hasTopLevelDisabled reports whether an attribute has an unconditional disabled
+// argument; names such as Modes.disabled and conditional arguments do not count.
+func hasTopLevelDisabled(args string) bool {
+	start, depth := 0, 0
+	for i := 0; i <= len(args); i++ {
+		if i < len(args) {
+			switch args[i] {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				if depth > 0 {
+					depth--
+				}
+			}
+			if args[i] != ',' || depth != 0 {
+				continue
+			}
+		}
+		if isUnconditionalDisabledArgument(strings.TrimSpace(args[start:i])) {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+// isUnconditionalDisabledArgument accepts only a whole .disabled() or
+// .disabled("reason") argument, not a name or a condition with that prefix.
+func isUnconditionalDisabledArgument(arg string) bool {
+	if !strings.HasPrefix(arg, ".disabled") {
+		return false
+	}
+	name, _, end := readIdent(arg, 1)
+	if name != "disabled" {
+		return false
+	}
+	i := skipWhitespaceAndComments(arg, end)
+	if i >= len(arg) || arg[i] != '(' {
+		return false
+	}
+	close := findMatchingParen(arg, i)
+	if close != len(arg)-1 {
+		return false
+	}
+	value := strings.TrimSpace(arg[i+1 : close])
+	return value == "" || strings.HasPrefix(value, "\"") &&
+		strings.HasSuffix(value, "\"") && strings.Count(value, "\"") == 2
+}
+
+// findSwiftAttrStart finds the first attribute before a declaration. src must
+// be masked so comments are blank and cannot be mistaken for attributes.
 func findSwiftAttrStart(src string, funcOffset int) int {
 	i := funcOffset - 1
 	lastGood := funcOffset
 	for i >= 0 {
-		// A standalone line comment above the declaration must be stepped over
-		// whole; its text can otherwise be mistaken for an attribute, which
-		// would make the next real test look disabled.
 		if src[i] == '\n' {
-			lineStart := strings.LastIndexByte(src[:i], '\n') + 1
-			if trimmed := strings.TrimSpace(src[lineStart:i]); strings.HasPrefix(trimmed, "//") {
-				i = lineStart - 1
-				continue
-			}
 			i--
 			continue
 		}
@@ -610,16 +677,284 @@ func isFirstStatementXCTSkip(body string) bool {
 
 // swiftDecl is one function declaration found by scanSwiftDecls.
 type swiftDecl struct {
-	name      string
-	body      string
-	scope     string
-	startLine int
-	endLine   int
-	// isTest reports discovery as a test: an XCTest method declared on a type
-	// or any declaration carrying @Test. A disabled @Test stays isTest so it
-	// is never mistaken for an asserting helper.
-	isTest   bool
-	disabled bool
+	name         string
+	body         string
+	scope        string
+	startLine    int
+	declLine     int
+	endLine      int
+	emptyCertain bool
+	bodyStart    int
+	bodyEnd      int
+	// isTest reports discovery as a test: a function with @Test or a
+	// zero-argument, Void-returning instance method in an eligible XCTest type.
+	isTest       bool
+	disabledTest bool
+	neverRuns    bool
+}
+
+// swiftTypeInfo holds a type's full name, header and inherited suite-disable fact.
+type swiftTypeInfo struct {
+	name       string
+	fullName   string
+	keyword    string
+	openBrace  int
+	closeBrace int
+	parents    []string
+	disabled   bool
+}
+
+// collectSwiftTypeInfo runs before declaration scanning because an extension
+// can appear before its type. Full names include enclosing types; ambiguous
+// duplicate declarations are withheld so their extensions remain uncertain.
+func collectSwiftTypeInfo(src, masked string) (map[string]swiftTypeInfo, map[int]swiftTypeInfo) {
+	byName := make(map[string]swiftTypeInfo)
+	declarations := make(map[string]int)
+	byOffset := make(map[int]swiftTypeInfo)
+	var enclosing []swiftTypeInfo
+	for i := 0; i < len(src); {
+		for len(enclosing) > 0 && i > enclosing[len(enclosing)-1].closeBrace {
+			enclosing = enclosing[:len(enclosing)-1]
+		}
+		if next := skipCommentsAndStrings(src, i); next != i {
+			i = next
+			continue
+		}
+		keywordLen, ok := swiftTypeKeywordLen(src, i)
+		if !ok {
+			i++
+			continue
+		}
+		keyword := strings.TrimSpace(src[i : i+keywordLen])
+		nameStart := skipWhitespaceAndComments(src, i+keywordLen)
+		_, name, afterName := readIdent(src, nameStart)
+		if name == "" || name == "in" {
+			i += keywordLen
+			continue
+		}
+		open, parents := swiftTypeHeader(masked, afterName, keyword == "extension")
+		if open < 0 {
+			i = afterName
+			continue
+		}
+		closeBrace := findMatchingBrace(src, open)
+		if closeBrace < 0 {
+			i = open + 1
+			continue
+		}
+		fullName := name
+		if keyword == "extension" {
+			for j := skipWhitespaceAndComments(masked, afterName); j < open && masked[j] == '.'; {
+				j = skipWhitespaceAndComments(masked, j+1)
+				_, part, end := readIdent(masked, j)
+				if part == "" {
+					break
+				}
+				fullName += "." + part
+				j = skipWhitespaceAndComments(masked, end)
+			}
+		} else if len(enclosing) > 0 {
+			fullName = enclosing[len(enclosing)-1].fullName + "." + name
+		}
+		disabled := len(enclosing) > 0 && enclosing[len(enclosing)-1].disabled
+		for _, attr := range parseSwiftAttributes(masked, findSwiftAttrStart(masked, i), i) {
+			if attr.Name == "Suite" && attr.Disabled {
+				disabled = true
+			}
+		}
+		info := swiftTypeInfo{name: name, fullName: fullName, keyword: keyword, openBrace: open, closeBrace: closeBrace, parents: parents, disabled: disabled}
+		byOffset[i] = info
+		if keyword != "extension" {
+			declarations[fullName]++
+			byName[fullName] = info
+		}
+		enclosing = append(enclosing, info)
+		i = open + 1
+	}
+	for name, count := range declarations {
+		if count > 1 {
+			byName[name] = swiftTypeInfo{fullName: name}
+		}
+	}
+	return byName, byOffset
+}
+
+// swiftDeclLine returns the first attribute line only when it precedes func.
+func swiftDeclLine(src string, funcOffset int, lineOffsets []int) int {
+	start := findSwiftAttrStart(src, funcOffset)
+	if lineFromOffset(lineOffsets, start) < lineFromOffset(lineOffsets, funcOffset) {
+		return lineFromOffset(lineOffsets, start)
+	}
+	return 0
+}
+
+// swiftTypeHeader returns the opening brace and parent/protocol names from the
+// type's own header. src is masked, so comments and literals are blank.
+func swiftTypeHeader(src string, start int, isExtension bool) (int, []string) {
+	i := skipWhitespaceAndComments(src, start)
+	if isExtension {
+		for i < len(src) && src[i] == '.' {
+			i = skipWhitespaceAndComments(src, i+1)
+			_, name, end := readIdent(src, i)
+			if name == "" {
+				return -1, nil
+			}
+			i = skipWhitespaceAndComments(src, end)
+		}
+	}
+	if i < len(src) && src[i] == '<' {
+		i = skipHeaderGroup(src, i, '<', '>')
+		if i < 0 {
+			return -1, nil
+		}
+		i = skipWhitespaceAndComments(src, i)
+	}
+	if i < len(src) && src[i] != ':' && src[i] != '{' && !isSwiftWhere(src, i) {
+		return -1, nil
+	}
+
+	angle, paren, bracket := 0, 0, 0
+	inParents, inWhere := false, false
+	var parents []string
+	for i < len(src) {
+		if angle == 0 && paren == 0 && bracket == 0 && isSwiftWhere(src, i) {
+			inWhere = true
+			i += len("where")
+			continue
+		}
+		if inParents && !inWhere && angle == 0 && isIdentStart(src[i]) {
+			_, name, end := readIdent(src, i)
+			if name != "" {
+				for {
+					dot := skipWhitespaceAndComments(src, end)
+					if dot >= len(src) || src[dot] != '.' {
+						break
+					}
+					next := skipWhitespaceAndComments(src, dot+1)
+					_, part, partEnd := readIdent(src, next)
+					if part == "" {
+						break
+					}
+					name += "." + part
+					end = partEnd
+				}
+				parents = append(parents, name)
+				i = end
+				continue
+			}
+		}
+		switch src[i] {
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 {
+				angle--
+			}
+		case '(':
+			paren++
+		case ')':
+			if paren == 0 {
+				return -1, nil
+			}
+			paren--
+		case '}', ';':
+			return -1, nil
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '{':
+			if angle == 0 && paren == 0 && bracket == 0 {
+				return i, parents
+			}
+		case ':':
+			if angle == 0 && paren == 0 && bracket == 0 && !inWhere {
+				inParents = true
+			}
+		}
+		i++
+	}
+	return -1, nil
+}
+
+func isSwiftWhere(src string, i int) bool {
+	return strings.HasPrefix(src[i:], "where") &&
+		(i == 0 || !isIdentPart(src[i-1])) &&
+		(i+len("where") == len(src) || !isIdentPart(src[i+len("where")]))
+}
+
+func skipHeaderGroup(src string, start int, open, close byte) int {
+	depth := 0
+	for i := start; i < len(src); i++ {
+		switch src[i] {
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		case '{', '}', ';':
+			if depth == 1 {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+// swiftDisabledTypePrefix reports whether the target or any declared enclosing
+// type is disabled.
+func swiftDisabledTypePrefix(fullName string, types map[string]swiftTypeInfo) bool {
+	parts := strings.Split(fullName, ".")
+	for i := 1; i <= len(parts); i++ {
+		name := strings.Join(parts[:i], ".")
+		if types[name].disabled {
+			return true
+		}
+	}
+	return false
+}
+
+// isTestCaseParent reports whether one of the parents proves that XCTest runs
+// the type. A parent the file declares itself proves it only through its own
+// parents; any other parent proves it by its name. seen stops at cycles.
+func isTestCaseParent(parents []string, owner string, types map[string]swiftTypeInfo, seen map[string]bool) bool {
+	for _, parent := range parents {
+		info, declared := findSwiftType(parent, owner, types)
+		if !declared {
+			if strings.HasSuffix(parent, "TestCase") || strings.HasSuffix(parent, "Tests") {
+				return true
+			}
+			continue
+		}
+		if info.keyword != "class" || seen[info.fullName] {
+			continue
+		}
+		seen[info.fullName] = true
+		if isTestCaseParent(info.parents, info.fullName, types, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// findSwiftType looks a name up as Swift does, from the types around owner to
+// the top level of the file.
+func findSwiftType(name, owner string, types map[string]swiftTypeInfo) (swiftTypeInfo, bool) {
+	for scope := owner; scope != ""; {
+		scope = scope[:max(strings.LastIndexByte(scope, '.'), 0)]
+		fullName := name
+		if scope != "" {
+			fullName = scope + "." + name
+		}
+		if info, ok := types[fullName]; ok {
+			return info, true
+		}
+	}
+	return swiftTypeInfo{}, false
 }
 
 // scanSwiftDecls walks src once and reports every function declaration with
@@ -630,9 +965,10 @@ type swiftDecl struct {
 // without leaving its type, so only the brace that matches a type's own body
 // pops it. Function bodies are skipped whole, so one walk both finds the
 // declarations and leaves no second, drifting scan to keep in step.
-func scanSwiftDecls(src string, lineOffsets []int) []swiftDecl {
+func scanSwiftDecls(src, masked string, lineOffsets []int) []swiftDecl {
 	var decls []swiftDecl
 	var scopeStack []scopeEntry
+	typeByName, typeByOffset := collectSwiftTypeInfo(src, masked)
 	depth := 0
 	n := len(src)
 
@@ -656,32 +992,30 @@ func scanSwiftDecls(src string, lineOffsets []int) []swiftDecl {
 			continue
 		}
 
-		if keywordLen, ok := swiftTypeKeywordLen(src, i); ok {
-			j := skipWhitespaceAndComments(src, i+keywordLen)
-			_, typeName, endIdent := readIdent(src, j)
-			if typeName != "" {
-				// Find the type's opening brace, then count it so the scope
-				// records the depth its members are declared at.
-				k := endIdent
-				for k < n && src[k] != '{' && src[k] != ';' {
-					nextK := skipCommentsAndStrings(src, k)
-					if nextK != k {
-						k = nextK
-						continue
+		if _, ok := swiftTypeKeywordLen(src, i); ok {
+			if info, found := typeByOffset[i]; found {
+				depth++
+				entry := scopeEntry{name: info.name, fullName: info.fullName, depth: depth, parents: info.parents, disabled: info.disabled}
+				if info.keyword == "extension" {
+					declared, exists := typeByName[info.fullName]
+					exists = exists && declared.keyword != ""
+					entry.disabled = entry.disabled || swiftDisabledTypePrefix(info.fullName, typeByName)
+					if exists {
+						entry.parents = declared.parents
 					}
-					k++
+					entry.eligible = !exists || declared.keyword == "class" && len(declared.parents) > 0
+				} else {
+					entry.eligible = info.keyword == "class" && len(info.parents) > 0
 				}
-				if k < n && src[k] == '{' {
-					depth++
-					scopeStack = append(scopeStack, scopeEntry{name: typeName, depth: depth})
-					i = k + 1
-					continue
-				}
+				entry.disabled = entry.disabled || len(scopeStack) > 0 && scopeStack[len(scopeStack)-1].disabled
+				scopeStack = append(scopeStack, entry)
+				i = info.openBrace + 1
+				continue
 			}
 		}
 
 		if strings.HasPrefix(src[i:], "func") && (i == 0 || !isIdentPart(src[i-1])) && (i+4 >= n || !isIdentPart(src[i+4])) {
-			if decl, next, ok := parseSwiftFuncDecl(src, i, depth, scopeStack, lineOffsets); ok {
+			if decl, next, ok := parseSwiftFuncDecl(src, masked, i, depth, scopeStack, typeByName, lineOffsets); ok {
 				decls = append(decls, decl)
 				i = next
 				continue
@@ -699,9 +1033,9 @@ func scanSwiftDecls(src string, lineOffsets []int) []swiftDecl {
 // was found. depth is the brace depth at the keyword and scopeStack the
 // enclosing type scopes; a declaration whose scope depth matches depth is a
 // direct member of that type.
-func parseSwiftFuncDecl(src string, funcOffset, depth int, scopeStack []scopeEntry, lineOffsets []int) (swiftDecl, int, bool) {
+func parseSwiftFuncDecl(src, masked string, funcOffset, depth int, scopeStack []scopeEntry, typeByName map[string]swiftTypeInfo, lineOffsets []int) (swiftDecl, int, bool) {
 	n := len(src)
-	attrs := parseSwiftAttributes(src, findSwiftAttrStart(src, funcOffset), funcOffset)
+	attrs := parseSwiftAttributes(masked, findSwiftAttrStart(masked, funcOffset), funcOffset)
 
 	hasTestAttr := false
 	isDisabled := false
@@ -754,16 +1088,26 @@ func parseSwiftFuncDecl(src string, funcOffset, depth int, scopeStack []scopeEnt
 	// @Test, and a test-prefixed declaration with parameters is a helper.
 	takesParams := strings.TrimSpace(src[m+1:closeParen]) != ""
 	isMember := len(scopeStack) > 0 && scopeStack[len(scopeStack)-1].depth == depth
-	isXCTest := isMember && isXCTestName(funcName) && !takesParams
+	eligibleMember := isMember && scopeStack[len(scopeStack)-1].eligible
+	typeMethod, hidden := swiftFuncModifiers(masked, findSwiftAttrStart(masked, funcOffset), funcOffset)
+	isXCTest := eligibleMember && isXCTestName(funcName) && !takesParams &&
+		!typeMethod && swiftReturnsVoid(masked[closeParen+1:k])
+	emptyCertain := hasTestAttr || eligibleMember && isTestCaseParent(scopeStack[len(scopeStack)-1].parents, scopeStack[len(scopeStack)-1].fullName, typeByName, make(map[string]bool)) && !hidden
+	neverRuns := isMember && scopeStack[len(scopeStack)-1].disabled
 
 	return swiftDecl{
-		name:      funcName,
-		body:      src[k+1 : closeBrace],
-		scope:     buildScope(scopeStack),
-		startLine: lineFromOffset(lineOffsets, funcOffset),
-		endLine:   lineFromOffset(lineOffsets, closeBrace),
-		isTest:    hasTestAttr || isXCTest,
-		disabled:  isDisabled,
+		name:         funcName,
+		body:         src[k+1 : closeBrace],
+		scope:        buildScope(scopeStack),
+		startLine:    lineFromOffset(lineOffsets, funcOffset),
+		declLine:     swiftDeclLine(masked, funcOffset, lineOffsets),
+		endLine:      lineFromOffset(lineOffsets, closeBrace),
+		emptyCertain: emptyCertain && parser.IsBlank(src[k+1:closeBrace]),
+		bodyStart:    k + 1,
+		bodyEnd:      closeBrace,
+		isTest:       hasTestAttr || isXCTest,
+		disabledTest: isDisabled,
+		neverRuns:    neverRuns,
 	}, closeBrace + 1, true
 }
 
@@ -775,6 +1119,10 @@ func swiftTypeKeywordLen(src string, i int) (int, bool) {
 	}
 	switch {
 	case strings.HasPrefix(src[i:], "class "):
+		next := skipWhitespaceAndComments(src, i+6)
+		if strings.HasPrefix(src[next:], "func") && (next+4 == len(src) || !isIdentPart(src[next+4])) {
+			return 0, false
+		}
 		return 6, true
 	case strings.HasPrefix(src[i:], "struct "):
 		return 7, true
@@ -784,8 +1132,64 @@ func swiftTypeKeywordLen(src string, i int) (int, bool) {
 		return 5, true
 	case strings.HasPrefix(src[i:], "actor "):
 		return 6, true
+	case strings.HasPrefix(src[i:], "protocol "):
+		return 9, true
 	}
 	return 0, false
+}
+
+// swiftFuncModifiers reads method modifiers between attributes and func.
+// Hidden methods cannot establish an empty test because XCTest sees them only through @objc.
+func swiftFuncModifiers(masked string, start, funcOffset int) (typeMethod, hidden bool) {
+	for i := start; i < funcOffset; {
+		if masked[i] == '@' {
+			i++
+			for i < funcOffset && (isIdentPart(masked[i]) || masked[i] == '.') {
+				i++
+			}
+			i = skipWhitespaceAndComments(masked, i)
+			if i < funcOffset && masked[i] == '(' {
+				if end := findMatchingParen(masked, i); end >= i && end < funcOffset {
+					i = end + 1
+				}
+			}
+			continue
+		}
+		if !isIdentStart(masked[i]) {
+			i++
+			continue
+		}
+		_, word, end := readIdent(masked, i)
+		switch word {
+		case "static", "class":
+			typeMethod = true
+		case "private", "fileprivate":
+			hidden = true
+		}
+		i = end
+	}
+	return typeMethod, hidden
+}
+
+// swiftReturnsVoid reports whether a function returns nothing, judged by the
+// masked text between its parameters and its body.
+func swiftReturnsVoid(signature string) bool {
+	depth := 0
+	for i := range signature {
+		switch signature[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case '-':
+			if depth == 0 && strings.HasPrefix(signature[i:], "->") {
+				result, _, _ := strings.Cut(signature[i+len("->"):], "where")
+				result = strings.TrimSpace(result)
+				return result == "Void" || result == "()"
+			}
+		}
+	}
+	return true
 }
 
 // isXCTestName reports whether an XCTestCase method name is discoverable by

@@ -28,6 +28,20 @@ type TestUnit struct {
 	SeedBody   string   `json:"seed_body,omitempty"`
 	ActBody    string   `json:"act_body,omitempty"`
 	ExpectBody string   `json:"expect_body,omitempty"`
+	// EmptyBody reports that the test has a block body that holds nothing but
+	// whitespace and comments. An adapter that cannot delimit the body leaves
+	// it false, which can only lead to a note.
+	EmptyBody bool `json:"empty_body,omitempty"`
+	// NeverRuns reports that the file marks the test, or a group, class or
+	// suite around it, as skipped.
+	NeverRuns bool `json:"never_runs,omitempty"`
+	// Calls names the calls to look at first, in source order. Filled only when
+	// no check was recognised.
+	Calls []string `json:"calls,omitempty"`
+	// DeclLine is the first line of the declaration including the annotations
+	// above it, so an ignore line written above an annotation can be found. Zero
+	// means StartLine.
+	DeclLine int `json:"decl_line,omitempty"`
 	// Scope identifies the enclosing describe/group/class chain (titles joined
 	// by " > "); empty for top-level tests. Tests in different scopes run under
 	// different setup, so they are never compared as clones of each other.

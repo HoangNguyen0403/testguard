@@ -64,7 +64,7 @@ pkg/updater/                 # Self-updating mechanism via GitHub Releases API
         ┌────────────┴────────────┐
         ▼                         ▼
    Phase: "discovering"       Walk filesystem via FindTestFiles
-   (Spinner ticks on stderr)  Ignore vendor, node_modules, build, hidden dirs
+   (Spinner ticks on stderr)  Ignore vendor, node_modules, build, hidden dirs, testdata
         │                         │
         └────────────┬────────────┘
                      ▼
@@ -183,7 +183,7 @@ type ScanReport = {
     analyzed_tests: number;
     failed_files: number;
   };
-  findings: Violation[];    // retained violations; severity: Blocker, Warning, Advisory
+  findings: Violation[];    // retained violations; severity: Blocker, Warning, Advisory; evidence only on GUARD-UNIV-ZERO
   diagnostics: { code: string; path: string | null; message: string }[];
   policy: {
     blocker_count: number;
@@ -204,6 +204,7 @@ type ScanReport = {
    - `--json` with `-f azure` is rejected with exit code 2 (`invalid_usage`).
    - Explicit `--output` (including empty `--output=""`) in `--json` or `-f azure` mode is rejected with exit code 2 (`invalid_usage`).
 7. **Retained Findings Survival**: Any violations discovered before an error or input failure are preserved in `.findings` for diagnostic purposes. However, an absence of findings can only be treated as clean verification when `analysis.status` is verified to be `complete` (exit 0).
+8. **Evidence**: `Violation` has an optional `evidence` object. `GUARD-UNIV-ZERO` findings set it to `{verdict, unfollowed_calls}`; findings from other rules omit it.
 ### Deterministic Exit Precedence
 
 | Precedence | Condition | `analysis.status` / `reason` | Exit Code | Findings Handling |
@@ -221,6 +222,29 @@ type ScanReport = {
 
 ## 8. Operational Boundaries, Rollout, and Heuristic Limits
 
+### `GUARD-UNIV-ZERO` verdicts, skipped tests, and limits
+
+The rule reports two verdicts for discovered test declarations with no recognized check:
+- `empty_test`, a Blocker: the body has no statements, and the file shows that a runner executes the test.
+- `no_check_found`, an Advisory: no check was recognized. The check may sit in a call that the analyzer did not fully follow. An empty test gets this verdict too when nothing in the file shows that it runs.
+
+`unfollowed_calls` is where to look first. It is not a full list of every call in the test, nor an execution trace. Conditions are not evaluated, including Go build tags and Swift `#if` conditions. Conditional skips are treated as running unless a recognized unconditional skip marker applies.
+
+The adapters recognize these skipped tests and groups:
+- Go: `t.Skip()` is an ordinary call, not a declaration-time skip; it can still receive a `no_check_found` note. An empty method of a testify suite blocks only if a test function in the same file passes that suite to `suite.Run`; otherwise it gets a note.
+- TypeScript/JavaScript: declaration-time `skip`/`todo`/`fixme` modifiers, `xdescribe`/`xcontext`, and literal skip/todo options on tests or groups. If an options object is overridden by a later value, a spread or a computed key, its skip setting does not count. A `test.skip()` call in a group body does not mark the group skipped.
+- Dart: `skip: true` or a literal skip reason on a test or enclosing `group`; `@Skip` on the library skips its tests.
+- Kotlin: `@Disabled` and `@Ignore` on a test function or its class, including through `@Nested` inner classes; Kotest `@Ignored` on a spec and disabled groups such as `xdescribe`, `!`-prefixed titles, or `.config(enabled = false)`.
+- Swift: `@Test(.disabled())` and `@Suite(.disabled())`, with or without a reason but not with a condition, and a leading `throw XCTSkip()`.
+
+Swift discovery treats every `@Test`-attributed function as a test, including static and private functions. Without `@Test`, a `test…` method counts only when it is an instance method with no parameters or return value, in a class with a parent, an extension of such a class, or an extension of a type from another file. An empty method blocks only when a parent of its class proves a test case and the method is not private; otherwise it gets a note. A parent that the file does not declare proves a test case if it is `XCTestCase` or if its name ends in `TestCase` or `Tests`. A parent that the file declares proves it only through its own parents, and a protocol never does.
+
+Known limits:
+- A TypeScript group whose body calls `test.skip()` still counts as running.
+- Dart does not discover a test when its callback is passed by name or its title is several adjacent string literals, a common form for long titles.
+- Kotlin and Swift test function names with non-ASCII letters are not discovered unless the name is in backticks.
+- `blocTest` units are not checked by this rule.
+
 ### Static Heuristic Limits (No Mutation Execution)
 TestGuard operates exclusively as a static AST token and syntax analyzer.
 - It **does not execute** test suites, measure dynamic code coverage, run dynamic mutation engines, or evaluate test execution oracles.
@@ -235,7 +259,7 @@ absences below are deliberate, reviewed misses rather than guarantees.
   `GUARD-GO-UNCHECKED-WANT` row type declared in another file are all invisible.
 - **Naming-convention credit is heuristic.** Where the adapter credits a helper by its name
   (`assert*`/`expect*`/`verify*`), a same-named helper that does not assert would suppress a genuine
-  zero-assertion finding. This is a miss, never a manufactured finding.
+  `GUARD-UNIV-ZERO` note. This is a miss, never a manufactured finding.
 - **Assertion-helper resolution is block-scoped and one hop.** A helper declared inside one `describe` block
   is not credited from a sibling block, and a locally shadowed `expect` is not treated as an assertion.
   Assertions inside nested functions are credited lexically regardless of references (see below). Helpers
@@ -256,7 +280,7 @@ absences below are deliberate, reviewed misses rather than guarantees.
   balance-checked outside JSX tags — and a regex literal containing braces or a backtick inside a template
   interpolation fails closed rather than truncating silently. Playwright implicit waits (`page.waitForURL`,
   `waitForSelector`, `waitForResponse`) are not credited as assertions, so a test whose only verification is
-  such a wait is reported as zero-assertion.
+  such a wait receives a `no_check_found` Advisory note.
 - **Nested-function assertions are credited lexically, with no execution-reachability guarantee.** An
   assertion textually inside a nested function counts as verification for its test whether the function is
   invoked by name, passed as a callback, passed by reference, aliased, used as a promise executor, rendered
@@ -264,7 +288,7 @@ absences below are deliberate, reviewed misses rather than guarantees.
   deferred call invokes a function, so TestGuard does not infer reachability. Recall gap: a genuinely
   unreferenced nested function containing assertions can hide a hollow test, and typed-return or generic
   recursive-only helpers are equally invisible; TestGuard does not claim to catch that shape. A nested
-  function without any recognized assertion, and a shadowed `expect`, still produce zero-assertion findings.
+  function without any recognized assertion, and a shadowed `expect`, still get a note.
 - **`GUARD-UNIV-FOCUS` follows literal-title `fit` only.** A dynamic `fit(name, fn)` call (for example inside
   a `forEach`) is discovered as one analysable test but does not receive the focus warning. Minor recall gap,
   deliberately not expanded in this pass.
@@ -301,9 +325,9 @@ absences below are deliberate, reviewed misses rather than guarantees.
 
 ### 9. Dual Scan Modes & Anti-Slop Rule Inventory (v0.2.0)
 
-- **Dual Modes**: `testguard` supports full target audits (`--all`, default) and change-bounded git diff audits (`--diff`). In `--diff` mode, candidate files are resolved via `git diff --name-only <base>`, filtered to supported test file extensions and bounded within explicit target directories.
+- **Dual Modes**: `testguard` supports full target audits (`--all`, default) and change-bounded git diff audits (`--diff`). In `--diff` mode, candidate files are resolved via `git diff --name-only <base>`, filtered to supported test file extensions and bounded within explicit target directories. Naming a skipped directory such as `testdata` scans it in both modes.
 - **33 Active Rules Inventory**:
-  - **Universal**: `GUARD-UNIV-ZERO` (Blocker), `GUARD-UNIV-TAUTOLOGY` (Blocker), `GUARD-UNIV-01` (Warning), `GUARD-UNIV-SKIP` (Warning), `GUARD-UNIV-FOCUS` (Warning), `GUARD-UNIV-IDENTITY-FIXTURE` (Warning), `GUARD-UNIV-02` (Advisory), `GUARD-UNIV-NAME` (Advisory).
+  - **Universal**: `GUARD-UNIV-ZERO` (Blocker for `empty_test`, Advisory for `no_check_found`), `GUARD-UNIV-TAUTOLOGY` (Blocker), `GUARD-UNIV-01` (Warning), `GUARD-UNIV-SKIP` (Warning), `GUARD-UNIV-FOCUS` (Warning), `GUARD-UNIV-IDENTITY-FIXTURE` (Warning), `GUARD-UNIV-02` (Advisory), `GUARD-UNIV-NAME` (Advisory).
   - **Dart**: `GUARD-DART-MOCK-ECHO` (Warning), `GUARD-DART-SEED-ECHO` (Warning), `GUARD-DART-VACUOUS-STATE` (Warning), `GUARD-DART-BLOC-DUPLICATE` (Advisory).
   - **Go**: `GUARD-GO-SWALLOWED-ERR` (Warning), `GUARD-GO-UNCHECKED-WANT` (Warning), `GUARD-GO-EXISTENCE-ONLY` (Warning), `GUARD-GO-01` (Advisory), `GUARD-GO-03` (Advisory).
   - **TypeScript / Web**: `GUARD-TS-FLOATING-ASSERT` (Warning), `GUARD-TS-CATCH-ONLY` (Warning), `GUARD-TS-CONDITIONAL-ASSERT` (Warning), `GUARD-TS-SELF-MOCK` (Warning), `GUARD-TS-MOCKED-SUT` (Warning), `GUARD-TS-STATIC-PINNING` (Warning), `GUARD-TS-DUAL-EXT` (Warning), `GUARD-REACT-02` (Warning), `GUARD-NEST-01` (Warning), `GUARD-NEST-02` (Warning), `GUARD-TS-01` (Advisory), `GUARD-TS-EXISTENCE-ONLY` (Advisory).

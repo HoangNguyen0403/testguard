@@ -151,7 +151,10 @@ func (r *TerminalReporter) RenderWithOptions(report *models.ScanReport, opts Ter
 			stats.advisories++
 		}
 
-		ruleCounts[v.RuleID]++
+		// Notes are counted in their own grouped section, not here.
+		if !isNote(v) {
+			ruleCounts[v.RuleID]++
+		}
 	}
 
 	if report.Analysis.Status == "not_applicable" {
@@ -248,6 +251,11 @@ func (r *TerminalReporter) RenderWithOptions(report *models.ScanReport, opts Ter
 		printf("─────────────────────────────────────────────────────────────────────────────\n\n")
 	}
 
+	// Notes share one cause: a call the analyzer could not follow. They are
+	// grouped in their own section instead of listed as key findings.
+	notes, otherFindings := partitionNotes(violations)
+	groups := groupNotes(notes)
+
 	// 2. Render Top Rule Violations
 	type ruleStat struct {
 		ruleID string
@@ -258,21 +266,29 @@ func (r *TerminalReporter) RenderWithOptions(report *models.ScanReport, opts Ter
 		rules = append(rules, ruleStat{ruleID: rID, count: cnt})
 	}
 	sort.Slice(rules, func(i, j int) bool {
-		return rules[i].count > rules[j].count
+		if rules[i].count != rules[j].count {
+			return rules[i].count > rules[j].count
+		}
+		return rules[i].ruleID < rules[j].ruleID
 	})
 
-	topRuleLimit := 5
-	if len(rules) < topRuleLimit {
-		topRuleLimit = len(rules)
+	if len(rules) > 0 {
+		topRuleLimit := 5
+		if len(rules) < topRuleLimit {
+			topRuleLimit = len(rules)
+		}
+		printf("🔥 TOP RULE VIOLATIONS:\n")
+		for i := range topRuleLimit {
+			printf("  • %-30s %5d occurrence(s)\n", rules[i].ruleID, rules[i].count)
+		}
+		println()
 	}
-	printf("🔥 TOP RULE VIOLATIONS:\n")
-	for i := range topRuleLimit {
-		printf("  • %-30s %5d occurrence(s)\n", rules[i].ruleID, rules[i].count)
-	}
-	println()
 
 	// If SummaryOnly mode, skip individual file listings
 	if opts.SummaryOnly {
+		if len(notes) > 0 {
+			writeNoteGroups(printf, println, groups, len(notes), opts, exportFailed)
+		}
 		if exportFailed {
 			printf("✨ Summary mode: detailed violations were not exported because the report could not be written.\n")
 		} else {
@@ -288,7 +304,7 @@ func (r *TerminalReporter) RenderWithOptions(report *models.ScanReport, opts Ter
 	}
 
 	// 3. Render Top Findings (capped to avoid terminal flooding)
-	sort.SliceStable(violations, func(i, j int) bool {
+	sort.SliceStable(otherFindings, func(i, j int) bool {
 		severityWeight := func(s models.Severity) int {
 			switch s {
 			case models.SeverityBlocker:
@@ -299,16 +315,18 @@ func (r *TerminalReporter) RenderWithOptions(report *models.ScanReport, opts Ter
 				return 2
 			}
 		}
-		return severityWeight(violations[i].Severity) < severityWeight(violations[j].Severity)
+		return severityWeight(otherFindings[i].Severity) < severityWeight(otherFindings[j].Severity)
 	})
 
-	printf("🔍 KEY FINDINGS (Top %d):\n", opts.MaxDisplay)
-
 	noColor := os.Getenv("NO_COLOR") != ""
+	if len(otherFindings) > 0 {
+		printf("🔍 KEY FINDINGS (Top %d):\n", opts.MaxDisplay)
+	}
+
 	displayed := 0
-	for _, v := range violations {
+	for _, v := range otherFindings {
 		if displayed >= opts.MaxDisplay {
-			remaining := len(violations) - displayed
+			remaining := len(otherFindings) - displayed
 			if exportFailed {
 				printf("... and %d more issue(s) not exported.\n", remaining)
 			} else {
@@ -351,6 +369,15 @@ func (r *TerminalReporter) RenderWithOptions(report *models.ScanReport, opts Ter
 		}
 		println()
 		displayed++
+	}
+
+	if len(notes) > 0 && displayed < len(otherFindings) {
+		// Keep the notes heading off the cut list that precedes it.
+		println()
+	}
+
+	if len(notes) > 0 {
+		writeNoteGroups(printf, println, groups, len(notes), opts, exportFailed)
 	}
 
 	if writeErr != nil {

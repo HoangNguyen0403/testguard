@@ -250,9 +250,9 @@ func TestDiff_ScansModifiedTest(t *testing.T) {
 	runGit(t, repo, "add", "sample_test.go")
 	runGit(t, repo, "commit", "-m", "initial")
 
-	// Untracked test file with hollow test (GUARD-UNIV-ZERO)
+	// Untracked test file with an empty test (GUARD-UNIV-ZERO)
 	hollowFile := filepath.Join(repo, "hollow_test.go")
-	_ = os.WriteFile(hollowFile, []byte("package sample\nimport \"testing\"\nfunc TestHollow(t *testing.T) {\n  _ = 1 + 1\n}\n"), 0644)
+	_ = os.WriteFile(hollowFile, []byte("package sample\nimport \"testing\"\nfunc TestHollow(t *testing.T) {\n}\n"), 0644)
 
 	eng := engine.New()
 	res, err := eng.Run(engine.Options{

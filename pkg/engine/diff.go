@@ -61,7 +61,7 @@ func CollectDiffFiles(repoRoot, baseRef string) ([]string, error) {
 	var result []string
 	for relPath := range fileSet {
 		absPath := filepath.Join(repoRoot, relPath)
-		if fi, err := os.Stat(absPath); err == nil && !fi.IsDir() {
+		if fi, err := os.Lstat(absPath); err == nil && fi.Mode().IsRegular() {
 			result = append(result, absPath)
 		}
 	}
@@ -69,21 +69,22 @@ func CollectDiffFiles(repoRoot, baseRef string) ([]string, error) {
 	return result, nil
 }
 
-// isExcludedDiffPath reports whether absPath resides within a default excluded directory
-// (such as .git, hidden dirs, node_modules, vendor, third_party, build, dist, or linked worktrees).
-func isExcludedDiffPath(repoRoot, absPath string) (bool, string, string) {
-	rel, err := filepath.Rel(repoRoot, absPath)
+// isExcludedDiffPath reports whether filePath sits below a default excluded
+// directory between the path the user named and the file. The named path itself
+// is never checked, so naming vendor/x or testdata scans the tests below it.
+func isExcludedDiffPath(targetPath, filePath string) (bool, string, string) {
+	rel, err := filepath.Rel(targetPath, filePath)
 	if err != nil {
 		return false, "", ""
 	}
 	parts := strings.Split(filepath.ToSlash(filepath.Dir(rel)), "/")
-	current := repoRoot
+	current := targetPath
 	for _, part := range parts {
 		if part == "" || part == "." {
 			continue
 		}
 		current = filepath.Join(current, part)
-		if strings.HasPrefix(part, ".") || part == "node_modules" || part == "vendor" || part == "third_party" || part == "build" || part == "dist" {
+		if isDefaultExcludedDirectoryName(part) {
 			return true, normalizePath(current), "default_directory"
 		}
 		if isLinkedGitWorktree(current) {

@@ -1,0 +1,31 @@
+{
+  "analyzed_tests": 24,
+  "cases": [
+    {"path": "CasesTest.kt", "line": 10, "kind": "empty", "verdict": "empty_test"},
+    {"path": "CasesTest.kt", "line": 12, "kind": "comment_only", "verdict": "empty_test"},
+    {"path": "CasesTest.kt", "line": 17, "kind": "string_only", "verdict": "no_check_found", "calls": []},
+    {"path": "CasesTest.kt", "line": 21, "kind": "checked", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 25, "kind": "note", "verdict": "no_check_found", "calls": ["render"]},
+    {"path": "CasesTest.kt", "line": 29, "kind": "expression_body", "verdict": "no_check_found", "calls": []},
+    {"path": "CasesTest.kt", "line": 31, "kind": "expression_body", "verdict": "no_check_found", "calls": ["runTest", "load"]},
+    {"path": "CasesTest.kt", "line": 36, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 40, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 44, "kind": "empty", "verdict": "empty_test"},
+    {"path": "CasesTest.kt", "line": 48, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 53, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 60, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 65, "kind": "note", "verdict": "no_check_found", "calls": ["render"]},
+    {"path": "CasesTest.kt", "line": 72, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 76, "kind": "note", "verdict": "no_check_found", "calls": ["render"]},
+    {"path": "CasesTest.kt", "line": 84, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 89, "kind": "empty", "verdict": "empty_test"},
+    {"path": "CasesTest.kt", "line": 90, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 92, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 97, "kind": "skipped", "verdict": "none", "discovered": false},
+    {"path": "CasesTest.kt", "line": 102, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 107, "kind": "skipped", "verdict": "none"},
+    {"path": "CasesTest.kt", "line": 113, "kind": "skipped", "verdict": "none", "discovered": false},
+    {"path": "CasesTest.kt", "line": 116, "kind": "note", "verdict": "no_check_found", "calls": ["render"]},
+    {"path": "OkHttpCallTest.kt", "line": 5, "kind": "note", "verdict": "no_check_found", "calls": ["enableTls", "get"]}
+  ]
+}

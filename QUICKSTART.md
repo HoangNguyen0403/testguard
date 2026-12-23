@@ -69,15 +69,41 @@ TestGuard automatically detects your project types (`pubspec.yaml`, `go.mod`, `p
 
 Recognized test file names: `*_test.dart`, `*_test.go`, `*Test.kt`/`*Tests.kt`, `*Test.swift`/`*Tests.swift`, and script files ending in `.test.<ext>` or `.spec.<ext>` where `<ext>` is one of `ts tsx js jsx mjs cjs mts cts`, plus Cypress `*.cy.ts`/`*.cy.js` and Playwright `*.e2e.ts`/`*.e2e.tsx`/`*.e2e.js`/`*.e2e-spec.ts`.
 
+TestGuard skips linked git worktrees, directories whose names start with a dot, and `node_modules`, `vendor`, `third_party`, `testdata`, `build`, and `dist`. Naming one explicitly scans it; naming `testdata` scans it in both full and diff modes.
+
 ```text
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-🛡️ TestGuard Audit · 42 files scanned · 0 Parse Errors · 0 Skipped
-Status: PASSED · 🚨 0 Blocker(s) · ⚠️ 1 Warning(s) · 💡 2 Advisory(ies)
+🛡️ TestGuard Audit · 1 files scanned · 0 Parse Errors · 1 Skipped
+Status: FAILED (complete/analyzed) · 🚨 1 Blocker(s) · ⚠️ 0 Warning(s) · 💡 1 Advisory(ies)
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-test/application/account/customer_code_bloc_test.dart:497:1
-  💡 [GUARD-UNIV-01] Duplicate test body: 'Customer Code Auto-Search Success' has identical execution tokens to 'Customer Code Search Success' (line 299).
-  💡 Fix: Check whether this test exercises a distinct edge case or consolidate into a table-driven parameterized test.
+🔥 TOP RULE VIOLATIONS:
+  • GUARD-UNIV-ZERO                    1 occurrence(s)
+
+🔍 KEY FINDINGS (Top 10):
+cart_test.go:5:1
+  🚨 [GUARD-UNIV-ZERO] Test 'TestEmpty' is empty: its body has no statements.
+  💡 Fix: Write the test or delete it. If it is empty on purpose, put `// testguard:ignore GUARD-UNIV-ZERO reason: ...` on the line above.
+
+📝 NO CHECK FOUND: 1 test(s) in 1 group(s)
+These tests may still check something in a call that was not fully followed. They never change the exit code.
+      1  prepareCart
+         cart_test.go:7
+```
+
+### What a note means
+
+A note appears when TestGuard recognizes no check in a test. An empty test gets a note as well when nothing in the file shows that a runner executes it. A note never changes the exit code, including with `--fail-on-warning`. Review the calls named in the note. If one performs the needed check, leave the test as it is; otherwise add a check. To silence a note, place this ignore line above the test; in Kotlin and Swift, place it above the annotations too:
+
+```text
+// testguard:ignore GUARD-UNIV-ZERO reason: the helper checks the result
+```
+
+For an intentionally empty test, use the same line above the test (and, in Kotlin and Swift, above its annotations):
+
+```go
+// testguard:ignore GUARD-UNIV-ZERO reason: importing this package is the test
+func TestImport(t *testing.T) {}
 ```
 
 ---
@@ -114,7 +140,7 @@ testguard --allow-empty test/empty_module/
 
 If no test declarations are found and no errors or findings occurred, TestGuard exits with code `3` (`not_applicable / empty_allowed`). Exit `3` explicitly signifies that the check was inapplicable, rather than claiming tests passed.
 
-> ℹ️ **Limiting Scope**: To limit scan scope, pass explicit paths, e.g. `testguard path/to/module`. Linked git worktrees and `vendor/` / `third_party/` directories are skipped automatically. Repository configuration files are not applied (`config_applied: false`). TestGuard relies purely on automated zero-config discovery.
+> ℹ️ **Limiting Scope**: To limit scan scope, pass explicit paths, e.g. `testguard path/to/module`. Linked git worktrees, directories whose names start with a dot, and `node_modules`, `vendor/`, `third_party/`, `testdata/`, `build/`, and `dist/` directories are skipped automatically unless named. Naming `testdata/` scans it in either mode. Repository configuration files are not applied (`config_applied: false`). TestGuard relies purely on automated zero-config discovery.
 
 ### Flag Compatibility Rules
 - **`--json` with `-f azure` is Rejected**: Combining `--json` with `-f azure` is invalid usage and exits with code `2` (`invalid_usage`). Use `--json` with the default console reporter or explicit `-f json`.

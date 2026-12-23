@@ -44,13 +44,20 @@ func ParseSuppressions(source string) []SuppressionRecord {
 
 // IsSuppressed checks whether a given rule violation at a specific line is covered by an in-code suppression.
 func IsSuppressed(records []SuppressionRecord, ruleID string, violationLine int) bool {
+	// Directive suppresses current line or the immediately following test line
+	return IsSuppressedInRange(records, ruleID, violationLine-1, violationLine)
+}
+
+// IsSuppressedInRange reports whether a directive for ruleID stands on any line
+// from fromLine to toLine. A directive for ALL covers every rule.
+func IsSuppressedInRange(records []SuppressionRecord, ruleID string, fromLine, toLine int) bool {
 	upperRule := strings.ToUpper(ruleID)
 	for _, rec := range records {
-		if rec.RuleID == upperRule || rec.RuleID == "ALL" {
-			// Directive suppresses current line or the immediately following test line
-			if rec.LineNumber == violationLine || rec.LineNumber+1 == violationLine {
-				return true
-			}
+		if rec.RuleID != upperRule && rec.RuleID != "ALL" {
+			continue
+		}
+		if rec.LineNumber >= fromLine && rec.LineNumber <= toLine {
+			return true
 		}
 	}
 	return false

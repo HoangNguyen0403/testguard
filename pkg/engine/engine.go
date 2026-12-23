@@ -157,6 +157,34 @@ func New() *Engine {
 	}
 }
 
+// filterSuppressed drops findings covered by a suppression directive. A finding
+// on the start line of a declaration whose DeclLine differs is also covered by
+// a directive anywhere between the line above DeclLine and StartLine, which is
+// where people write it above the annotations.
+func filterSuppressed(violations []models.Violation, records []models.SuppressionRecord, units []parser.TestUnit) []models.Violation {
+	var declStarts map[int]int
+	for _, unit := range units {
+		if unit.DeclLine == 0 || unit.DeclLine == unit.StartLine {
+			continue
+		}
+		if declStarts == nil {
+			declStarts = make(map[int]int, len(units))
+		}
+		declStarts[unit.StartLine] = unit.DeclLine
+	}
+	kept := make([]models.Violation, 0, len(violations))
+	for _, violation := range violations {
+		from := violation.LineNumber - 1
+		if decl, ok := declStarts[violation.LineNumber]; ok {
+			from = decl - 1
+		}
+		if !models.IsSuppressedInRange(records, violation.RuleID, from, violation.LineNumber) {
+			kept = append(kept, violation)
+		}
+	}
+	return kept
+}
+
 // suppressBlocCloneDuplicates drops GUARD-UNIV-01 findings that duplicate a
 // GUARD-DART-BLOC-DUPLICATE finding on the same blocTest; one semantic
 // duplicate should produce one finding.
@@ -266,22 +294,36 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 				checkFile = evalFile
 			}
 
-			inTarget := false
+			containingTargets := make([]string, 0, len(targetAbsPaths))
 			for _, target := range targetAbsPaths {
 				rel, err := filepath.Rel(target, checkFile)
 				if err == nil && !strings.HasPrefix(rel, "..") {
-					inTarget = true
-					break
+					containingTargets = append(containingTargets, target)
 				}
 			}
-			if !inTarget {
+			if len(containingTargets) == 0 {
 				continue
 			}
 
-			if excluded, exclPath, reason := isExcludedDiffPath(repoRoot, file); excluded {
-				if !seenExcluded[exclPath] {
-					seenExcluded[exclPath] = true
-					report.Scope.Excluded = append(report.Scope.Excluded, models.ExcludedPath{Path: exclPath, Reason: reason})
+			// A named path that keeps the file overrides the exclusions of the
+			// other named paths, so naming testdata never hides its tests.
+			excludedDirs := make([]models.ExcludedPath, 0, len(containingTargets))
+			excludedEverywhere := true
+			for _, target := range containingTargets {
+				excluded, exclPath, reason := isExcludedDiffPath(target, checkFile)
+				if !excluded {
+					excludedEverywhere = false
+					break
+				}
+				excludedDirs = append(excludedDirs, models.ExcludedPath{Path: exclPath, Reason: reason})
+			}
+			if excludedEverywhere {
+				for _, excluded := range excludedDirs {
+					if seenExcluded[excluded.Path] {
+						continue
+					}
+					seenExcluded[excluded.Path] = true
+					report.Scope.Excluded = append(report.Scope.Excluded, excluded)
 				}
 				continue
 			}
@@ -463,12 +505,9 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 			fileViolations = suppressBlocCloneDuplicates(fileViolations)
 		}
 
-		// Filter suppressed violations.
-		for _, v := range fileViolations {
-			if !models.IsSuppressed(suppressions, v.RuleID, v.LineNumber) {
-				v.FilePath = normalizePath(v.FilePath)
-				report.Findings = append(report.Findings, v)
-			}
+		for _, v := range filterSuppressed(fileViolations, suppressions, units) {
+			v.FilePath = normalizePath(v.FilePath)
+			report.Findings = append(report.Findings, v)
 		}
 	}
 

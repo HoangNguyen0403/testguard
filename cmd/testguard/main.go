@@ -307,7 +307,7 @@ Issues:  https://github.com/HoangNguyen0403/testguard/issues`,
 			}
 
 			fmt.Printf("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
-			fmt.Printf("📖 Rule: %s — %s [%s | %s]\n", doc.ID, doc.Title, doc.Severity, doc.LanguageLabel())
+			fmt.Printf("📖 Rule: %s — %s [%s | %s]\n", doc.ID, doc.Title, doc.SeverityLabel(), doc.LanguageLabel())
 			fmt.Printf("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n")
 			fmt.Printf("📝 Description:\n  %s\n\n", doc.Description)
 			fmt.Printf("💡 Why It Matters:\n  %s\n\n", doc.WhyItMatters)
@@ -326,7 +326,7 @@ Issues:  https://github.com/HoangNguyen0403/testguard/issues`,
 		Run: func(cmd *cobra.Command, args []string) {
 			fmt.Println("Available TestGuard Rules:")
 			for _, r := range docs.AllRules() {
-				fmt.Printf("  • %-30s [%-8s | %-18s] %s\n", r.ID, r.Severity, r.LanguageLabel(), r.Title)
+				fmt.Printf("  • %-30s [%-17s | %-18s] %s\n", r.ID, r.SeverityLabel(), r.LanguageLabel(), r.Title)
 			}
 		},
 	}

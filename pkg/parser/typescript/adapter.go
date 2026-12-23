@@ -426,6 +426,9 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	}
 	matcher := newTokenMatcher(tokens)
 	facts := analyzeFile(src, tokens)
+	skippedRanges := skippedCallRanges(tokens, matcher)
+	maskedText := ""
+	maskedReady := false
 
 	var units []parser.TestUnit
 	var scopeStack []scopeEntry
@@ -539,6 +542,22 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 				assertionStrings = append(assertionStrings, a.Raw)
 			}
 
+			args := argumentsAfterTitle(tokens, openIdx, closeParen, commaIdx)
+			emptyBody := false
+			if callback, ok := findCallback(tokens, args, matcher); ok {
+				emptyBody = emptyBlockBody(tokens, callback, matcher)
+			}
+			neverRuns := insideRanges(skippedRanges, i) ||
+				argsSkipOption(tokens, openIdx, closeParen, matcher)
+			var calls []string
+			if len(assertionStrings) == 0 {
+				if !maskedReady {
+					maskedText = maskTokens(src, tokens)
+					maskedReady = true
+				}
+				calls = callsForUncheckedTest(tokens, maskedText, args, matcher)
+			}
+
 			name := unquoteArg(src, tokens[titleIdx])
 			meta := map[string]string{
 				"body_start_line": strconv.Itoa(bodyStartLine(src, tokens, commaIdx, bodyEndOffset)),
@@ -557,6 +576,9 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 				Kind:       "unit",
 				RawBody:    rawBody,
 				Assertions: assertionStrings,
+				EmptyBody:  emptyBody,
+				NeverRuns:  neverRuns,
+				Calls:      calls,
 				Scope:      scopeStr,
 				Meta:       meta,
 			})

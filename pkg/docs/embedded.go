@@ -9,20 +9,33 @@ import (
 
 // RuleDoc provides self-contained documentation and fix guidance for a testguard rule.
 type RuleDoc struct {
-	ID           string          `json:"id"`
-	Title        string          `json:"title"`
-	Severity     models.Severity `json:"severity"`
-	Languages    []string        `json:"languages"`
-	Description  string          `json:"description"`
-	WhyItMatters string          `json:"why_it_matters"`
-	Remediation  string          `json:"remediation"`
-	GoodExample  string          `json:"good_example"`
-	BadExample   string          `json:"bad_example"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Severity is the highest severity the rule reports.
+	Severity models.Severity `json:"severity"`
+	// AlsoReports lists the lower severities the same rule reports.
+	AlsoReports  []models.Severity `json:"also_reports,omitempty"`
+	Languages    []string          `json:"languages"`
+	Description  string            `json:"description"`
+	WhyItMatters string            `json:"why_it_matters"`
+	Remediation  string            `json:"remediation"`
+	GoodExample  string            `json:"good_example"`
+	BadExample   string            `json:"bad_example"`
 }
 
 // universalLanguages lists every language a language-agnostic detector runs on.
 // Universal rules are reported for these and only these languages.
 var universalLanguages = []string{"Go", "Dart", "TypeScript", "Kotlin", "Swift"}
+
+// SeverityLabel renders every severity a rule can report, highest first.
+func (d RuleDoc) SeverityLabel() string {
+	labels := make([]string, 0, 1+len(d.AlsoReports))
+	labels = append(labels, string(d.Severity))
+	for _, severity := range d.AlsoReports {
+		labels = append(labels, string(severity))
+	}
+	return strings.Join(labels, ", ")
+}
 
 // LanguageLabel renders the languages a rule can fire in for compact CLI display.
 // A rule covering every supported language reads "Universal"; a multi-language
@@ -47,14 +60,15 @@ var catalog = map[string]RuleDoc{
 	// ── 1. Universal Rules ──
 	"GUARD-UNIV-ZERO": {
 		ID:           "GUARD-UNIV-ZERO",
-		Title:        "Zero Assertion Test",
+		Title:        "Empty Test / No Check Found",
 		Severity:     models.SeverityBlocker,
+		AlsoReports:  []models.Severity{models.SeverityAdvisory},
 		Languages:    universalLanguages,
-		Description:  "The test body contains no assertion the language adapter recognizes as outcome verification.",
-		WhyItMatters: "A test with no assertions provides zero regression protection and gives false confidence in CI.",
-		Remediation:  "Add explicit assertions verifying observable return values, emitted states, or side-effects.",
-		GoodExample:  "expect(result, equals(expectedValue));",
-		BadExample:   "test('computes data', () { service.compute(); }); // No expect!",
+		Description:  "Blocker: the test body has no statements, and the file shows that the test runs. Advisory: no check was recognised in the test, or in the helpers of the same file that TestGuard can follow, one level deep; or the test is empty, but nothing in the file shows that it runs. The note names the calls to look at first. Tests that the file marks as skipped are left out; in Go, t.Skip is an ordinary statement and does not count as a mark.",
+		WhyItMatters: "An empty body checks nothing; at most, the setup around the test can fail. A note is weaker: the check may sit in a call that TestGuard did not follow, or the test may only show that nothing fails on the way.",
+		Remediation:  "Fill in the empty test or delete it. For a note, look at the named calls: if they check the result, nothing to do; otherwise add a check.",
+		GoodExample:  "test('adds', () { expect(add(1, 2), 3); });",
+		BadExample:   "test('adds', () {}); // empty: Blocker\ntest('adds', () { add(1, 2); }); // no check found: Advisory",
 	},
 	"GUARD-UNIV-01": {
 		ID:           "GUARD-UNIV-01",
