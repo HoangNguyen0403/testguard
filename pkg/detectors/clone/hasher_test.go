@@ -63,6 +63,40 @@ func TestClone_SameScopeWarning(t *testing.T) {
 	}
 }
 
+func TestClone_TableMetadataControlsBodyDuplicates(t *testing.T) {
+	base := parser.TestUnit{
+		Name: "same body", FilePath: "table.test.ts", StartLine: 1,
+		RawBody: "expect(value).toBeDefined();",
+	}
+	tests := []struct {
+		name        string
+		firstTable  string
+		secondTable string
+		want        int
+	}{
+		{"different tables", "([1])", "([2])", 0},
+		{"same table", "([1])", "([1])", 1},
+		{"table versus plain", "([1])", "", 0},
+		{"two plain tests", "", "", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, second := base, base
+			first.StartLine, second.StartLine = 1, 2
+			if tt.firstTable != "" {
+				first.Meta = map[string]string{"table": tt.firstTable}
+			}
+			if tt.secondTable != "" {
+				second.Meta = map[string]string{"table": tt.secondTable}
+			}
+			violations := clone.New().Check([]parser.TestUnit{first, second})
+			if len(violations) != tt.want {
+				t.Fatalf("found %d violations, want %d: %+v", len(violations), tt.want, violations)
+			}
+		})
+	}
+}
+
 func TestClone_DifferingOnlyByLiteralsNoFinding(t *testing.T) {
 	test1 := parser.TestUnit{
 		Name:      "adds small numbers",

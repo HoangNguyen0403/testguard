@@ -387,24 +387,32 @@ type analyzedUnit struct {
 }
 
 // Check compares test units within the same file for duplicate execution bodies.
-// Units are only compared against other units with equal Scope.
+// Units are only compared when both Scope and Meta["table"] match.
 func (d *Detector) Check(units []parser.TestUnit) []models.Violation {
 	var violations []models.Violation
 
-	// Partition units by Scope so tests in different scopes (e.g. describe blocks
-	// with different setup/fixtures) are never compared against each other.
-	byScope := make(map[string][]parser.TestUnit)
-	var scopes []string
-	for _, unit := range units {
-		if _, ok := byScope[unit.Scope]; !ok {
-			scopes = append(scopes, unit.Scope)
-		}
-		byScope[unit.Scope] = append(byScope[unit.Scope], unit)
+	type groupKey struct {
+		scope string
+		table string
 	}
-	sort.Strings(scopes)
+	byGroup := make(map[groupKey][]parser.TestUnit)
+	var groups []groupKey
+	for _, unit := range units {
+		key := groupKey{scope: unit.Scope, table: unit.Meta["table"]}
+		if _, ok := byGroup[key]; !ok {
+			groups = append(groups, key)
+		}
+		byGroup[key] = append(byGroup[key], unit)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].scope != groups[j].scope {
+			return groups[i].scope < groups[j].scope
+		}
+		return groups[i].table < groups[j].table
+	})
 
-	for _, scope := range scopes {
-		scopeUnits := byScope[scope]
+	for _, key := range groups {
+		scopeUnits := byGroup[key]
 		byHash := make(map[string][]analyzedUnit)
 
 		for _, unit := range scopeUnits {

@@ -503,6 +503,35 @@ func TestLocateTests_GenericAndCurriedCalls(t *testing.T) {
 	}
 }
 
+func TestLocateTests_TableMetadata(t *testing.T) {
+	tests := []struct {
+		name  string
+		src   string
+		table string
+	}{
+		{"each", `it.each([1])('x', () => { r() })`, "([1])"},
+		{"for", `it.for([1])('x', () => { r() })`, "([1])"},
+		{"template table", "it.each`row ${1}`('x', () => { r() })", "`row ${1}`"},
+		{"skipIf then each", `it.skipIf(a).each([1])('x', () => { r() })`, "(a)([1])"},
+		{"plain test", `it('x', () => { r() })`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unit := findUnit(t, locateTestSource(t, "table.test.ts", tt.src), "x")
+			table, ok := unit.Meta["table"]
+			if tt.table == "" {
+				if ok {
+					t.Fatalf("Meta[table] = %q, want absent", table)
+				}
+				return
+			}
+			if !ok || table != tt.table {
+				t.Fatalf("Meta[table] = %q, present %v; want %q", table, ok, tt.table)
+			}
+		})
+	}
+}
+
 func TestLocateTests_DynamicTitleWithTrailingComma(t *testing.T) {
 	units := locateTestSource(t, "dynamic.test.ts", `test(name, { timeout: 1 }, () => { r() },)`)
 	if len(units) != 1 {
