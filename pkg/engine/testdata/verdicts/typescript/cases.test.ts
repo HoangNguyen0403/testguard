@@ -30,3 +30,5 @@ it('empty braced return type', (): { a: string } => {});
 it('bare expect', () => { expect(compute(1)); });
 describe('option string group', { skip: 'later' }, () => { it('group skip string', () => {}); });
 describe('option todo group', { todo: true }, () => { it('group todo', () => {}); });
+it.each<number>([1])('empty generic', () => {});
+it.for([1])('render only', () => { render(); });

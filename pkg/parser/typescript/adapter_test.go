@@ -448,6 +448,103 @@ func TestAC7_CorpusFixtures(t *testing.T) {
 	}
 }
 
+func TestLocateTests_GenericAndCurriedCalls(t *testing.T) {
+	tests := []struct {
+		name      string
+		src       string
+		unit      string
+		scope     string
+		empty     bool
+		neverRuns bool
+		calls     []string
+	}{
+		{"generic each", `it.each<number>([1])('a %s', (a) => { r(a) })`, "a %s", "", false, false, []string{"r"}},
+		{"object generic each", `it.each<{ a: number; b: string }>([...])('a $a', ({ a }) => { r(a) })`, "a $a", "", false, false, []string{"r"}},
+		{"tuple generic each", `it.each<[string, () => void]>([['x', () => {}]])('a %s', (a, b) => { r(a) })`, "a %s", "", false, false, []string{"r"}},
+		{"nested generic", `it.each<Foo<Bar<string>>>([1])('nested', (a) => { r(a) })`, "nested", "", false, false, []string{"r"}},
+		{"nested arrays generic", `it.each<Array<Array<Foo<string>>>>([1])('nested arrays', (a) => { r(a) })`, "nested arrays", "", false, false, []string{"r"}},
+		{"multiline union", "it.each<string |\nnumber>([1])('union', (a) => { r(a) })", "union", "", false, false, []string{"r"}},
+		{"typed template table", "it.each<{ a: number }>`a $a`('typed table', ({ a }) => { r(a) })", "typed table", "", false, false, []string{"r"}},
+		{"member then generic", `it.concurrent.each<number>([1])('concurrent', async (a) => { r(a) })`, "concurrent", "", false, false, []string{"r"}},
+		{"generic after operand", `it.each([1])<number>('post-operand', (a) => { r(a) })`, "post-operand", "", false, false, []string{"r"}},
+		{"for modifier", `test.for([1])('for', (a) => { r(a) })`, "for", "", false, false, []string{"r"}},
+		{"generic for", `test.for<number>([1])('empty for', (a) => {})`, "empty for", "", true, false, nil},
+		{"concurrent for", `test.concurrent.for([1])('concurrent for', (a) => { r(a) })`, "concurrent for", "", false, false, []string{"r"}},
+		{"conditional for", `test.skipIf(x).for([1])('conditional for', (a) => { r(a) })`, "conditional for", "", false, false, []string{"r"}},
+		{"failing", `it.failing('failing', () => { r() })`, "failing", "", false, false, []string{"r"}},
+		{"generic test", `test<Ctx>('typed test', (ctx) => { r(ctx) })`, "typed test", "", false, false, []string{"r"}},
+		{"dynamic member title with options", `test(fixture.name, { only: false }, async () => { r() })`, "fixture.name", "", false, false, []string{"r"}},
+		{"group each", `describe.each<number>([1])('group', () => { it('child', () => {}) })`, "child", "group", true, false, nil},
+		{"group for", `describe.for([1])('group', () => { it('child', () => {}) })`, "child", "group", true, false, nil},
+		{"conditional group", `describe.skipIf(x)('group', () => { it('child', () => {}) })`, "child", "group", true, false, nil},
+		{"skipped generic group", `describe.skip.each<number>([1])('group', () => { it('child', () => {}) })`, "child", "group", true, true, nil},
+		{"skipped for group", `describe.skip.for([1])('group', () => { it('child', () => {}) })`, "child", "group", true, true, nil},
+		{"empty generic test", `it.each<number>([1])('empty', () => {})`, "empty", "", true, false, nil},
+		{"rendering for test", `it.for([1])('render', () => { render() })`, "render", "", false, false, []string{"render"}},
+		{"test followed by block", "test('next-line block', () => { r() })\n{ const source = 1 }", "next-line block", "", false, false, []string{"r"}},
+		{"describe followed by block", "describe('group', () => { it('child', () => { r() }) })\n{ const source = 1 }", "child", "group", false, false, []string{"r"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			units := locateTestSource(t, "generic.test.ts", tt.src)
+			unit := findUnit(t, units, tt.unit)
+			if unit.Scope != tt.scope || unit.EmptyBody != tt.empty || unit.NeverRuns != tt.neverRuns {
+				t.Fatalf("unit = %+v; want scope %q, EmptyBody %v, NeverRuns %v", unit, tt.scope, tt.empty, tt.neverRuns)
+			}
+			if len(unit.Calls) != len(tt.calls) {
+				t.Fatalf("Calls = %v, want %v", unit.Calls, tt.calls)
+			}
+			for i := range tt.calls {
+				if unit.Calls[i] != tt.calls[i] {
+					t.Fatalf("Calls = %v, want %v", unit.Calls, tt.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestLocateTests_DynamicTitleWithTrailingComma(t *testing.T) {
+	units := locateTestSource(t, "dynamic.test.ts", `test(name, { timeout: 1 }, () => { r() },)`)
+	if len(units) != 1 {
+		t.Fatalf("found %d units, want 1", len(units))
+	}
+	unit := units[0]
+	if unit.Name != "name" || unit.Meta["title_dynamic"] != "true" {
+		t.Fatalf("unit = %+v, want dynamic title name", unit)
+	}
+	if len(unit.Calls) != 1 || unit.Calls[0] != "r" {
+		t.Fatalf("Calls = %v, want [r]", unit.Calls)
+	}
+}
+
+func TestLocateTests_GenericCallsInTSX(t *testing.T) {
+	src := `it.each<number>([1])('a %s', (a) => { r(a) })
+it.each<{ a: number; b: string }>([...])('a $a', ({ a }) => { r(a) })
+it.each<[string, () => void]>([['x', () => {}]])('a %s', (a, b) => { r(a) })
+test<Ctx>('typed test', (ctx) => { r(ctx) })`
+	units := locateTestSource(t, "generic.test.tsx", src)
+	if len(units) != 4 {
+		t.Fatalf("found %d units, want 4", len(units))
+	}
+	for _, unit := range units {
+		if unit.Calls == nil || len(unit.Calls) != 1 || unit.Calls[0] != "r" {
+			t.Errorf("unit %q calls = %v, want [r]", unit.Name, unit.Calls)
+		}
+	}
+}
+
+func TestLocateTests_MethodDefinitionsAndTypeComparisonsRemainIgnored(t *testing.T) {
+	src := `class A { test(a, b) { r() } }
+const o = { it(a) { r() } }
+test < 3 > (a, b)
+if (test < a && b > (c)) {}
+it.extend<Ctx>({})
+it.skip.each<number>([1])('skipped', () => {})`
+	if units := locateTestSource(t, "negative.test.ts", src); len(units) != 0 {
+		t.Fatalf("found unexpected units: %+v", units)
+	}
+}
+
 func TestLocateTests_MultilineParenthesizedHelperAssertion(t *testing.T) {
 	src := `
 		const check = () =>

@@ -108,11 +108,13 @@ func (m tokenMatcher) closing(openIdx int) int {
 // operand first, as it.each([...]) and it.skipIf(cond) do.
 var testCallModifiers = map[string]bool{
 	"each":       true,
+	"for":        true,
 	"skipIf":     true,
 	"runIf":      true,
 	"if":         true,
 	"only":       false,
 	"fails":      false,
+	"failing":    false,
 	"concurrent": false,
 	"sequential": false,
 	"serial":     false,
@@ -135,7 +137,8 @@ var testCallNonDeclarations = map[string]bool{
 // callable and its title. `configure` is deliberately absent: it configures a
 // suite rather than opening one.
 var scopeCallModifiers = map[string]bool{
-	"each": true, "only": false, "skip": false, "todo": false, "fixme": false,
+	"each": true, "for": true, "skipIf": true, "runIf": true, "if": true,
+	"only": false, "skip": false, "todo": false, "fixme": false,
 	"concurrent": false, "sequential": false, "serial": false, "parallel": false,
 	"retries": false,
 }
@@ -143,8 +146,8 @@ var scopeCallModifiers = map[string]bool{
 // callArgs walks the members chained on the callable at root and returns the
 // index of the token opening its title argument list.
 func callArgs(tokens []Token, root int, modifiers map[string]bool, rejected map[string]bool, matcher tokenMatcher) (int, bool) {
-	curr := root + 1
-	for curr+1 < len(tokens) && (tokens[curr].Value == "." || tokens[curr].Value == "?.") {
+	curr, ok := skipTypeArguments(tokens, root+1, matcher)
+	for ok && curr+1 < len(tokens) && (tokens[curr].Value == "." || tokens[curr].Value == "?.") {
 		member := tokens[curr+1]
 		if member.Type != TokenIdent && member.Type != TokenKeyword {
 			return -1, false
@@ -156,19 +159,52 @@ func callArgs(tokens []Token, root int, modifiers map[string]bool, rejected map[
 		if !allowed {
 			return -1, false
 		}
-		curr += 2
-		if takesOperand {
-			next, ok := skipModifierOperand(tokens, curr, matcher)
-			if !ok {
-				return -1, false
+		curr, ok = skipTypeArguments(tokens, curr+2, matcher)
+		if ok && takesOperand {
+			curr, ok = skipModifierOperand(tokens, curr, matcher)
+			if ok {
+				curr, ok = skipTypeArguments(tokens, curr, matcher)
 			}
-			curr = next
 		}
 	}
-	if curr < len(tokens) && tokens[curr].Value == "(" {
+	if ok && curr < len(tokens) && tokens[curr].Value == "(" {
 		return curr, true
 	}
 	return -1, false
+}
+
+// skipTypeArguments advances past a balanced TypeScript type-argument list.
+func skipTypeArguments(tokens []Token, curr int, matcher tokenMatcher) (int, bool) {
+	if curr >= len(tokens) {
+		return 0, false
+	}
+	if tokens[curr].Value != "<" {
+		return curr, true
+	}
+	depth := 0
+	for i := curr; i < len(tokens); i++ {
+		switch tokens[i].Value {
+		case "<":
+			depth++
+		case ">", ">>", ">>>":
+			depth -= len(tokens[i].Value)
+			if depth <= 0 {
+				if depth != 0 {
+					return 0, false
+				}
+				return i + 1, true
+			}
+		case ";", ")", "]", "}":
+			return 0, false
+		case "(", "[", "{":
+			close := matcher.closing(i)
+			if close == -1 {
+				return 0, false
+			}
+			i = close
+		}
+	}
+	return 0, false
 }
 
 // skipModifierOperand advances past the operand of a curried modifier: an
@@ -278,6 +314,9 @@ func topLevelArgCommas(tokens []Token, openIdx, closeIdx int) []int {
 // argument is a function literal. test(1, 2) and fit([1, 2]) stay rejected.
 func dynamicTitleCallback(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher) (int, bool) {
 	commas := topLevelArgCommas(tokens, openIdx, closeIdx)
+	if len(commas) > 0 && commas[len(commas)-1]+1 == closeIdx {
+		commas = commas[:len(commas)-1]
+	}
 	if len(commas) == 0 {
 		return -1, false
 	}
@@ -453,8 +492,9 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			if isCall {
 				closeParen = matcher.closing(openIdx)
 			}
-			// `describe(args) {` is a method definition, not a scope.
-			if closeParen != -1 && (closeParen+1 >= n || tokens[closeParen+1].Value != "{") {
+			// A method's parameter list cannot begin with a title literal.
+			titleIsLiteral := openIdx+1 < n && isTitleLiteral(tokens[openIdx+1])
+			if closeParen != -1 && ((closeParen+1 >= n || tokens[closeParen+1].Value != "{") || titleIsLiteral) {
 				titleIdx := openIdx + 1
 				if titleIdx < closeParen {
 					title := unquoteArg(src, tokens[titleIdx])
@@ -487,8 +527,9 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			if closeParen == -1 {
 				continue
 			}
-			// `name(args) {` is an object-literal or class method, not a call.
-			if closeParen+1 < n && tokens[closeParen+1].Value == "{" {
+			// A method's parameter list cannot begin with a title literal.
+			if closeParen+1 < n && tokens[closeParen+1].Value == "{" &&
+				(openIdx+1 >= n || !isTitleLiteral(tokens[openIdx+1])) {
 				continue
 			}
 			titleIdx := openIdx + 1
