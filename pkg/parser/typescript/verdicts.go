@@ -49,10 +49,10 @@ func masksToken(tok Token) bool {
 
 // argumentsAfterTitle returns the top-level arguments that follow the title's
 // comma.
-func argumentsAfterTitle(tokens []Token, openIdx, closeIdx, commaIdx int) []argRange {
+func argumentsAfterTitle(tokens []Token, matcher tokenMatcher, openIdx, closeIdx, commaIdx int) []argRange {
 	var ranges []argRange
 	start := commaIdx + 1
-	for _, comma := range topLevelArgCommas(tokens, openIdx, closeIdx) {
+	for _, comma := range topLevelArgCommas(tokens, matcher, openIdx, closeIdx) {
 		if comma <= commaIdx {
 			continue
 		}
@@ -148,6 +148,36 @@ func emptyBlockBody(tokens []Token, arg argRange, matcher tokenMatcher) bool {
 	return close == body+1
 }
 
+// returnsValue reports whether the function returns a value: an arrow without
+// a block returns its body, and a block returns the first `return` that holds
+// one anywhere in the function's own block. Nested brackets are stepped over.
+func returnsValue(tokens []Token, callback argRange, matcher tokenMatcher) bool {
+	body, ok := callbackBodyStart(tokens, callback, matcher)
+	if !ok || body >= callback.end {
+		return false
+	}
+	if tokens[body].Value != "{" {
+		return true
+	}
+	close := matcher.closing(body)
+	if close == -1 || close >= callback.end {
+		return false
+	}
+	for k := body + 1; k < close; k++ {
+		switch tokens[k].Value {
+		case "(", "[", "{":
+			nested := matcher.closing(k)
+			if nested == -1 {
+				return false
+			}
+			k = nested
+		case "return":
+			return k+1 < close && tokens[k+1].Value != ";" && tokens[k+1].Value != "}"
+		}
+	}
+	return false
+}
+
 // callsForUncheckedTest lists the calls of a test that recognised no check.
 func callsForUncheckedTest(tokens []Token, masked string, args []argRange, matcher tokenMatcher) []string {
 	if callback, ok := findCallback(tokens, args, matcher); ok {
@@ -208,41 +238,30 @@ func plainCallName(tokens []Token, arg argRange) (string, bool) {
 	return name, true
 }
 
-// skippedCallRanges returns the spans of every describe-style call that never
-// runs its tests: a skip, fixme or todo modifier, an xdescribe/xcontext name,
-// or an options object that marks the group skipped.
-func skippedCallRanges(tokens []Token, matcher tokenMatcher) []tokenRange {
+// skippedCallRanges returns the spans of every group call that never runs its
+// tests: a skip, fixme or todo modifier, an xdescribe/xcontext name, or an
+// options object that marks the group skipped. Groups are recognised exactly as
+// scopeRootIndex recognises them.
+func (f *fileContext) skippedCallRanges() []tokenRange {
+	tokens, matcher := f.tokens, f.matcher
 	var ranges []tokenRange
-	n := len(tokens)
-	for i := 0; i < n; i++ {
+	for i := range tokens {
 		tok := tokens[i]
 		prev := ""
 		if i > 0 {
 			prev = tokens[i-1].Value
 		}
-		rootIdx := -1
-		explicit := false
-		switch tok.Value {
-		case "xdescribe", "xcontext":
-			if prev == "." || prev == "?." || prev == "function" {
-				continue
+		if (tok.Value == "xdescribe" || tok.Value == "xcontext") &&
+			prev != "." && prev != "?." && prev != "function" {
+			openIdx, ok, _ := callArgs(tokens, i, scopeCallModifiers, nil, matcher)
+			if ok {
+				if closeIdx := matcher.closing(openIdx); closeIdx != -1 {
+					ranges = append(ranges, tokenRange{start: i, end: closeIdx})
+				}
 			}
-			rootIdx = i
-			explicit = true
-		case "describe", "context", "suite":
-			if prev == "." || prev == "?." || prev == "function" {
-				continue
-			}
-			rootIdx = i
-		case "test":
-			if i+2 < n && tokens[i+1].Value == "." && tokens[i+2].Value == "describe" {
-				rootIdx = i + 2
-			}
-		}
-		if rootIdx == -1 {
 			continue
 		}
-		openIdx, ok, _ := callArgs(tokens, rootIdx, scopeCallModifiers, nil, matcher)
+		startIdx, openIdx, ok := f.scopeRootIndex(i)
 		if !ok {
 			continue
 		}
@@ -250,8 +269,8 @@ func skippedCallRanges(tokens []Token, matcher tokenMatcher) []tokenRange {
 		if closeIdx == -1 {
 			continue
 		}
-		if explicit || chainHasSkip(tokens, rootIdx, openIdx) || argsSkipOption(tokens, openIdx, closeIdx, matcher) {
-			ranges = append(ranges, tokenRange{start: i, end: closeIdx})
+		if chainHasSkip(tokens, startIdx, openIdx) || argsSkipOption(tokens, openIdx, closeIdx, matcher) {
+			ranges = append(ranges, tokenRange{start: startIdx, end: closeIdx})
 		}
 	}
 	return ranges
@@ -283,7 +302,7 @@ func chainHasSkip(tokens []Token, rootIdx, openIdx int) bool {
 // marks it skipped.
 func argsSkipOption(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher) bool {
 	start := openIdx + 1
-	for _, comma := range topLevelArgCommas(tokens, openIdx, closeIdx) {
+	for _, comma := range topLevelArgCommas(tokens, matcher, openIdx, closeIdx) {
 		if objectSkips(tokens, start, comma, matcher) {
 			return true
 		}
@@ -304,7 +323,7 @@ func objectSkips(tokens []Token, start, end int, matcher tokenMatcher) bool {
 	}
 	skip, todo := false, false
 	propertyStart := start + 1
-	for _, comma := range topLevelArgCommas(tokens, start, close) {
+	for _, comma := range topLevelArgCommas(tokens, matcher, start, close) {
 		skip, todo = applySkipProperty(tokens, propertyStart, comma, skip, todo)
 		propertyStart = comma + 1
 	}

@@ -1,0 +1,51 @@
+package typescript
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestImportedNames(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want []importedName
+	}{
+		{"default import", `import a from 'mod'`,
+			[]importedName{{module: "mod", name: "default", local: "a"}}},
+		{"braces and as", `import { a, b as c } from 'mod'`,
+			[]importedName{{module: "mod", name: "a", local: "a"}, {module: "mod", name: "b", local: "c"}}},
+		{"default plus braces", `import d, { a } from 'mod'`,
+			[]importedName{{module: "mod", name: "default", local: "d"}, {module: "mod", name: "a", local: "a"}}},
+		{"namespace", `import * as ns from 'mod'`,
+			[]importedName{{module: "mod", name: "*", local: "ns"}}},
+		{"whole clause is a type import", `import type { X } from 'mod'`, nil},
+		{"default type import", `import type X from 'mod'`, nil},
+		{"single type specifier", `import { type X, y } from 'mod'`,
+			[]importedName{{module: "mod", name: "y", local: "y"}}},
+		{"single type specifier renamed", `import { type X as Y, z as w } from 'mod'`,
+			[]importedName{{module: "mod", name: "z", local: "w"}}},
+		{"over several lines", "import {\n  a,\n  b as c,\n} from 'mod'",
+			[]importedName{{module: "mod", name: "a", local: "a"}, {module: "mod", name: "b", local: "c"}}},
+		{"module path without quotes", "import a from \"./dir/mod.js\"",
+			[]importedName{{module: "./dir/mod.js", name: "default", local: "a"}}},
+		{"side-effect import", `import './setup'`, nil},
+		{"dynamic import", `import('x')`, nil},
+		{"import.meta", `import.meta.url`, nil},
+		{"test renamed", `import { test as setup } from '@playwright/test'`,
+			[]importedName{{module: "@playwright/test", name: "test", local: "setup"}}},
+		{"two declarations in source order", "import b from 'two'\nimport { a } from 'one'",
+			[]importedName{{module: "two", name: "default", local: "b"}, {module: "one", name: "a", local: "a"}}},
+		{"export from is not an import", `export { x } from 'mod'`, nil},
+		{"a later local binding is not an import", "import a from 'mod'\nconst b = a",
+			[]importedName{{module: "mod", name: "default", local: "a"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := importedNames(NewLexer(tc.src).Tokenize())
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("importedNames(%q) = %#v, want %#v", tc.src, got, tc.want)
+			}
+		})
+	}
+}

@@ -112,13 +112,50 @@ type scopeEntry struct {
 	closeOffset int
 }
 
-// tokenMatcher resolves bracket pairs within a token stream.
+// tokenMatcher resolves bracket pairs within a token stream. pairs holds one
+// entry per token of the whole file and is shared by every part of it.
 type tokenMatcher struct {
 	tokens []Token
+	pairs  []int32 // partner index + 1; 0 means no partner
+	base   int     // index of tokens[0] in the file's stream
 }
 
+// newTokenMatcher pairs (), [] and {} for the whole file in one pass. Each
+// bracket kind keeps its own stack: a part of the stream handed over on its own
+// may be unbalanced, and pairing across kinds would then give a wrong partner.
 func newTokenMatcher(tokens []Token) tokenMatcher {
-	return tokenMatcher{tokens: tokens}
+	pairs := make([]int32, len(tokens))
+	var paren, square, brace []int32
+	pair := func(stack []int32, i int) []int32 {
+		if n := len(stack); n > 0 {
+			pairs[stack[n-1]] = int32(i) + 1
+			return stack[:n-1]
+		}
+		return stack
+	}
+	for i, tok := range tokens {
+		switch tok.Value {
+		case "(":
+			paren = append(paren, int32(i))
+		case "[":
+			square = append(square, int32(i))
+		case "{":
+			brace = append(brace, int32(i))
+		case ")":
+			paren = pair(paren, i)
+		case "]":
+			square = pair(square, i)
+		case "}":
+			brace = pair(brace, i)
+		}
+	}
+	return tokenMatcher{tokens: tokens, pairs: pairs}
+}
+
+// part returns a matcher for tokens[start:end] that shares the file's table. A
+// partner outside the part counts as none.
+func (m tokenMatcher) part(start, end int) tokenMatcher {
+	return tokenMatcher{tokens: m.tokens[start:end], pairs: m.pairs, base: m.base + start}
 }
 
 // closingFor maps an opening bracket token to its closing token.
@@ -137,19 +174,27 @@ func (m tokenMatcher) closing(openIdx int) int {
 	if !ok {
 		return -1
 	}
-	depth := 0
-	for k := openIdx; k < len(m.tokens); k++ {
-		switch m.tokens[k].Value {
-		case open:
-			depth++
-		case closeTok:
-			depth--
-			if depth == 0 {
-				return k
+	if open == "<" {
+		// Angle brackets also compare, so they are scanned as before.
+		depth := 0
+		for k := openIdx; k < len(m.tokens); k++ {
+			switch m.tokens[k].Value {
+			case open:
+				depth++
+			case closeTok:
+				depth--
+				if depth == 0 {
+					return k
+				}
 			}
 		}
+		return -1
 	}
-	return -1
+	partner := int(m.pairs[m.base+openIdx]) - 1
+	if partner < m.base || partner >= m.base+len(m.tokens) {
+		return -1
+	}
+	return partner - m.base
 }
 
 // testCallModifiers lists the members that may sit between an it/test/fit
@@ -180,6 +225,12 @@ var testCallNonDeclarations = map[string]bool{
 	"beforeEach": true, "afterEach": true, "beforeAll": true, "afterAll": true,
 	"use": true, "setTimeout": true, "slow": true, "info": true,
 	"extend": true, "configure": true, "fail": true,
+	// Hooks, fixtures and event handlers: never a test declaration.
+	"before": true, "after": true, "always": true, "aroundEach": true,
+	"aroundAll": true, "override": true, "on": true, "once": true, "off": true,
+	"mock": true, "doMock": true, "assert": true,
+	// Group calls: the call opens a group, not a test.
+	"suite": true, "group": true, "context": true, "layer": true,
 }
 
 // scopeCallModifiers lists the members that may sit between a describe-style
@@ -275,21 +326,68 @@ func skipModifierOperand(tokens []Token, curr int, matcher tokenMatcher) (int, b
 	return 0, false
 }
 
-// scopeRootIndex reports the token index introducing a naming scope when the
-// token at i is a describe-style callable.
-func scopeRootIndex(tokens []Token, i, n int, tok Token, prevTokVal string) (int, bool) {
-	if prevTokVal == "." || prevTokVal == "?." || prevTokVal == "function" {
-		return -1, false
+// scopeRootIndex reports a group call at the token i: the index the call starts
+// at, and the index of the argument list that holds its title. A group is a
+// bare describe/context/suite call, X.describe/suite/group/context for a known
+// or own name X, and X.layer(...)('title', ...) — or a bare layer — where the
+// first call is an operand. Skipped groups use it too.
+func (f *fileContext) scopeRootIndex(i int) (start, open int, ok bool) {
+	tokens := f.tokens
+	switch tokens[i].Value {
+	case "describe", "context", "suite", "group", "layer":
+	default:
+		return -1, -1, false
 	}
-	switch tok.Value {
-	case "describe", "context", "suite":
-		return i, true
-	case "test":
-		if i+2 < n && tokens[i+1].Value == "." && tokens[i+2].Value == "describe" {
-			return i + 2, true
+	prevTokVal := ""
+	if i > 0 {
+		prevTokVal = tokens[i-1].Value
+	}
+	if prevTokVal == "function" {
+		return -1, -1, false
+	}
+	member := prevTokVal == "." || prevTokVal == "?."
+	if member {
+		if i < 2 {
+			return -1, -1, false
+		}
+		owner := tokens[i-2]
+		if owner.Type != TokenIdent || !(knownTestNames[owner.Value] || f.own.has(owner.Value)) {
+			return -1, -1, false
 		}
 	}
-	return -1, false
+	switch tokens[i].Value {
+	case "describe", "context", "suite":
+	case "group":
+		if !member {
+			return -1, -1, false
+		}
+	case "layer":
+		return f.layerGroup(i)
+	}
+	openIdx, isCall, _ := callArgs(tokens, i, scopeCallModifiers, nil, f.matcher)
+	if !isCall {
+		return -1, -1, false
+	}
+	return i, openIdx, true
+}
+
+// layerGroup reports a curried group: layer(operand)('title', ...) or the same
+// behind a known or own name. The last call's argument list is the title list.
+func (f *fileContext) layerGroup(root int) (start, open int, ok bool) {
+	tokens, matcher := f.tokens, f.matcher
+	curr, isOK := skipTypeArguments(tokens, root+1, matcher)
+	if !isOK || curr >= len(tokens) || tokens[curr].Value != "(" {
+		return -1, -1, false
+	}
+	closeIdx := matcher.closing(curr)
+	if closeIdx == -1 {
+		return -1, -1, false
+	}
+	curr, isOK = skipTypeArguments(tokens, closeIdx+1, matcher)
+	if !isOK || curr >= len(tokens) || tokens[curr].Value != "(" {
+		return -1, -1, false
+	}
+	return root, curr, true
 }
 
 // isTitleLiteral reports whether tok is a literal test title.
@@ -339,20 +437,18 @@ func isFunctionLiteralAt(tokens []Token, s int, limit int, matcher tokenMatcher)
 }
 
 // topLevelArgCommas returns the indexes of the commas that separate the
-// arguments of the call whose argument list spans (openIdx, closeIdx).
-func topLevelArgCommas(tokens []Token, openIdx, closeIdx int) []int {
+// arguments of the call whose argument list spans (openIdx, closeIdx). Nested
+// brackets are skipped in one step, not token by token.
+func topLevelArgCommas(tokens []Token, matcher tokenMatcher, openIdx, closeIdx int) []int {
 	var commas []int
-	depth := 0
 	for k := openIdx + 1; k < closeIdx; k++ {
 		switch tokens[k].Value {
 		case "(", "[", "{":
-			depth++
-		case ")", "]", "}":
-			depth--
-		case ",":
-			if depth == 0 {
-				commas = append(commas, k)
+			if close := matcher.closing(k); close != -1 && close < closeIdx {
+				k = close
 			}
+		case ",":
+			commas = append(commas, k)
 		}
 	}
 	return commas
@@ -362,7 +458,7 @@ func topLevelArgCommas(tokens []Token, openIdx, closeIdx int) []int {
 // title when the call is shaped like a declaration: the second or the last
 // argument is a function literal. test(1, 2) and fit([1, 2]) stay rejected.
 func dynamicTitleCallback(tokens []Token, openIdx, closeIdx int, matcher tokenMatcher) (int, bool) {
-	commas := topLevelArgCommas(tokens, openIdx, closeIdx)
+	commas := topLevelArgCommas(tokens, matcher, openIdx, closeIdx)
 	if len(commas) > 0 && commas[len(commas)-1]+1 == closeIdx {
 		commas = commas[:len(commas)-1]
 	}
@@ -497,6 +593,26 @@ func unquoteArg(src string, tok Token) string {
 	return val
 }
 
+// fileContext carries what stays the same for the whole file: its source,
+// tokens, bracket matcher, assertion facts, own names, skipped groups and the
+// masked text the call lister reads.
+type fileContext struct {
+	src     string
+	path    string
+	tokens  []Token
+	matcher tokenMatcher
+	facts   fileAnalysis
+	own     ownNameSet
+	skipped []tokenRange
+	masked  maskedState
+}
+
+// maskedState holds the masked source the call lister reads, built once.
+type maskedState struct {
+	text  string
+	ready bool
+}
+
 // LocateTests extracts test units from TypeScript and JavaScript source code.
 func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit, error) {
 	src := string(source)
@@ -513,13 +629,19 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 		return nil, nil
 	}
 	matcher := newTokenMatcher(tokens)
-	facts := analyzeFile(src, tokens)
-	skippedRanges := skippedCallRanges(tokens, matcher)
-	maskedText := ""
-	maskedReady := false
+	f := &fileContext{
+		src:     src,
+		path:    filePath,
+		tokens:  tokens,
+		matcher: matcher,
+		facts:   analyzeFile(src, matcher),
+	}
+	calls := f.findTestCalls()
+	f.skipped = f.skippedCallRanges()
 
 	var units []parser.TestUnit
 	var scopeStack []scopeEntry
+	next := 0
 
 	for i := 0; i < n; i++ {
 		tok := tokens[i]
@@ -529,160 +651,144 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 			scopeStack = scopeStack[:len(scopeStack)-1]
 		}
 
-		prevTokVal := ""
-		if i > 0 {
-			prevTokVal = tokens[i-1].Value
-		}
-
-		// Check for describe / context / suite / test.describe scopes
-		if scopeIdx, ok := scopeRootIndex(tokens, i, n, tok, prevTokVal); ok {
-			openIdx, isCall, _ := callArgs(tokens, scopeIdx, scopeCallModifiers, nil, matcher)
-			closeParen := -1
-			if isCall {
-				closeParen = matcher.closing(openIdx)
-			}
+		// Check for group scopes, recognised the same way skipped groups are.
+		if _, openIdx, ok := f.scopeRootIndex(i); ok {
+			closeParen := f.matcher.closing(openIdx)
 			// A method's parameter list cannot begin with a title literal.
 			titleIsLiteral := openIdx+1 < n && isTitleLiteral(tokens[openIdx+1])
 			if closeParen != -1 && ((closeParen+1 >= n || tokens[closeParen+1].Value != "{") || titleIsLiteral) {
 				titleIdx := openIdx + 1
-				if titleIdx < closeParen {
-					title := unquoteArg(src, tokens[titleIdx])
-					for b := titleIdx + 1; b < closeParen; b++ {
-						if tokens[b].Value != "{" {
-							continue
-						}
-						if braceClose := matcher.closing(b); braceClose != -1 {
+				titleOK := titleIdx < closeParen
+				if tok.Value == "layer" {
+					// Without a text title and a callback the operand adds no name.
+					titleOK = titleOK && titleIsLiteral && titleCallShape(tokens, openIdx, closeParen, f.matcher)
+				}
+				if titleOK {
+					if brace := groupBodyBrace(tokens, f.matcher, openIdx, closeParen, titleIdx); brace != -1 {
+						if braceClose := f.matcher.closing(brace); braceClose != -1 {
 							scopeStack = append(scopeStack, scopeEntry{
-								title:       title,
+								title:       unquoteArg(src, tokens[titleIdx]),
 								closeOffset: tokens[braceClose].Offset + 1,
 							})
 						}
-						break
 					}
 				}
 			}
 		}
 
-		// Check for test unit declarations: it, test, fit
-		if tok.Value == "it" || tok.Value == "test" || tok.Value == "fit" || tok.Value == "specify" {
-			if prevTokVal == "." || prevTokVal == "?." || prevTokVal == "function" {
-				continue
-			}
-			openIdx, ok, tableOperands := callArgs(tokens, i, testCallModifiers, testCallNonDeclarations, matcher)
-			if !ok {
-				continue
-			}
-			closeParen := matcher.closing(openIdx)
-			if closeParen == -1 {
-				continue
-			}
-			// A method's parameter list cannot begin with a title literal.
-			if closeParen+1 < n && tokens[closeParen+1].Value == "{" &&
-				(openIdx+1 >= n || !isTitleLiteral(tokens[openIdx+1])) {
-				continue
-			}
-			titleIdx := openIdx + 1
-			if titleIdx >= closeParen {
-				continue
-			}
-			commaIdx := -1
-			dynamicTitle := false
-			if isTitleLiteral(tokens[titleIdx]) {
-				if commas := topLevelArgCommas(tokens, openIdx, closeParen); len(commas) > 0 {
-					commaIdx = commas[0]
-					// A literal followed by more tokens (`'a' + suffix`) or a
-					// template with interpolation is an expression, not a literal.
-					dynamicTitle = commaIdx != titleIdx+1 ||
-						(tokens[titleIdx].Type == TokenTemplate && strings.Contains(tokens[titleIdx].Value, "${"))
-				}
-			} else {
-				// Identifier, member or call title: only a declaration shape
-				// (function literal callback) and an unshadowed callee qualify.
-				if declaredLocally(tokens, tok.Value, matcher) {
-					continue
-				}
-				if c, ok := dynamicTitleCallback(tokens, openIdx, closeParen, matcher); ok {
-					commaIdx = c
-					dynamicTitle = true
-				}
-			}
-			// A title without a callback body declares nothing to analyse.
-			if commaIdx == -1 || commaIdx+1 >= closeParen {
-				continue
-			}
-
-			bodyStartOffset := tokens[commaIdx].Offset + 1
-			bodyEndOffset := tokens[closeParen].Offset
-			rawBody := ""
-			if bodyEndOffset >= bodyStartOffset && bodyEndOffset <= len(src) {
-				rawBody = strings.TrimSpace(src[bodyStartOffset:bodyEndOffset])
-			}
-
-			// Build current scope
-			var scopes []string
-			for _, s := range scopeStack {
-				scopes = append(scopes, s.title)
-			}
-			scopeStr := strings.Join(scopes, " > ")
-
-			// Find assertions in this test unit
-			classifiedAssertions := findAssertions(src, tokens, bodyStartOffset, bodyEndOffset, facts)
-			var assertionStrings []string
-			for _, a := range classifiedAssertions {
-				assertionStrings = append(assertionStrings, a.Raw)
-			}
-
-			args := argumentsAfterTitle(tokens, openIdx, closeParen, commaIdx)
-			emptyBody := false
-			if callback, ok := findCallback(tokens, args, matcher); ok {
-				emptyBody = emptyBlockBody(tokens, callback, matcher)
-			}
-			neverRuns := insideRanges(skippedRanges, i) ||
-				argsSkipOption(tokens, openIdx, closeParen, matcher)
-			var calls []string
-			if len(assertionStrings) == 0 {
-				if !maskedReady {
-					maskedText = maskTokens(src, tokens)
-					maskedReady = true
-				}
-				calls = callsForUncheckedTest(tokens, maskedText, args, matcher)
-			}
-
-			name := unquoteArg(src, tokens[titleIdx])
-			meta := map[string]string{
-				"body_start_line": strconv.Itoa(bodyStartLine(src, tokens, commaIdx, bodyEndOffset)),
-			}
-			if len(tableOperands) > 0 {
-				var table strings.Builder
-				for _, operand := range tableOperands {
-					start, end := tokens[operand.start], tokens[operand.end]
-					table.WriteString(src[start.Offset : end.Offset+len(end.Value)])
-				}
-				// Keep table inputs in metadata so clone detection distinguishes curried test cases.
-				meta["table"] = table.String()
-			}
-			if dynamicTitle {
-				// Original title-expression source, not an evaluated value.
-				name = strings.TrimSpace(src[tokens[titleIdx].Offset:tokens[commaIdx].Offset])
-				meta["title_dynamic"] = "true"
-			}
-
-			units = append(units, parser.TestUnit{
-				Name:       name,
-				FilePath:   filePath,
-				StartLine:  tok.Line,
-				EndLine:    tokens[closeParen].Line,
-				Kind:       "unit",
-				RawBody:    rawBody,
-				Assertions: assertionStrings,
-				EmptyBody:  emptyBody,
-				NeverRuns:  neverRuns,
-				Calls:      calls,
-				Scope:      scopeStr,
-				Meta:       meta,
-			})
+		for next < len(calls) && calls[next].nameIdx == i {
+			units = append(units, f.testUnit(calls[next], scopeStack))
+			next++
 		}
 	}
 
 	return units, nil
+}
+
+// groupBodyBrace returns the token index of the block that holds a group's
+// tests: the callback's body when there is one, and the first brace of the
+// arguments otherwise.
+func groupBodyBrace(tokens []Token, matcher tokenMatcher, openIdx, closeParen, commaIdx int) int {
+	args := argumentsAfterTitle(tokens, matcher, openIdx, closeParen, commaIdx)
+	if callback, ok := findCallback(tokens, args, matcher); ok {
+		if body, ok := callbackBodyStart(tokens, callback, matcher); ok && body < closeParen && tokens[body].Value == "{" {
+			return body
+		}
+	}
+	for b := commaIdx + 1; b < closeParen; b++ {
+		if tokens[b].Value == "{" {
+			return b
+		}
+	}
+	return -1
+}
+
+// testUnit builds one parser.TestUnit from a recognised test call and the
+// scopes around it.
+func (f *fileContext) testUnit(call testCall, scopeStack []scopeEntry) parser.TestUnit {
+	src, tokens, matcher := f.src, f.tokens, f.matcher
+	bodyStartOffset := tokens[call.commaIdx].Offset + 1
+	bodyEndOffset := tokens[call.closeIdx].Offset
+	rawBody := ""
+	if bodyEndOffset >= bodyStartOffset && bodyEndOffset <= len(src) {
+		rawBody = strings.TrimSpace(src[bodyStartOffset:bodyEndOffset])
+	}
+
+	// Build current scope
+	var scopes []string
+	for _, s := range scopeStack {
+		scopes = append(scopes, s.title)
+	}
+
+	// Find assertions in this test unit
+	classifiedAssertions := findAssertions(src, matcher, bodyStartOffset, bodyEndOffset, f.facts)
+	var assertionStrings []string
+	for _, assertion := range classifiedAssertions {
+		assertionStrings = append(assertionStrings, assertion.Raw)
+	}
+
+	args := argumentsAfterTitle(tokens, matcher, call.openIdx, call.closeIdx, call.commaIdx)
+	if call.property && len(assertionStrings) == 0 {
+		// A property test's check is the value its function returns, so the
+		// function itself is the check.
+		if callback, ok := findCallback(tokens, args, matcher); ok && returnsValue(tokens, callback, matcher) {
+			last := tokens[callback.end-1]
+			assertionStrings = append(assertionStrings, strings.TrimSpace(src[tokens[callback.start].Offset:last.Offset+len(last.Value)]))
+		}
+	}
+	// An extra word, or an own name whose definition the file does not show,
+	// does not show that the file executes the test: an empty body gets a note.
+	definitionShown := !call.own || f.own[tokens[call.nameIdx].Value]
+	emptyBody := false
+	if callback, ok := findCallback(tokens, args, matcher); ok {
+		emptyBody = definitionShown && !call.extraWord && emptyBlockBody(tokens, callback, matcher)
+	}
+	neverRuns := insideRanges(f.skipped, call.nameIdx) ||
+		argsSkipOption(tokens, call.openIdx, call.closeIdx, matcher)
+	var calls []string
+	if len(assertionStrings) == 0 {
+		if !f.masked.ready {
+			f.masked.text = maskTokens(src, tokens)
+			f.masked.ready = true
+		}
+		calls = callsForUncheckedTest(tokens, f.masked.text, args, matcher)
+	}
+
+	name := unquoteArg(src, tokens[call.titleIdx])
+	meta := map[string]string{
+		"body_start_line": strconv.Itoa(bodyStartLine(src, tokens, call.commaIdx, bodyEndOffset)),
+	}
+	if call.own || call.extraWord {
+		// The name and everything behind it up to the title call keep a
+		// same-titled test of another callable from looking like a clone.
+		meta["table"] = strings.TrimSpace(src[tokens[call.nameIdx].Offset:tokens[call.openIdx].Offset])
+	} else if len(call.operands) > 0 {
+		var table strings.Builder
+		for _, operand := range call.operands {
+			start, end := tokens[operand.start], tokens[operand.end]
+			table.WriteString(src[start.Offset : end.Offset+len(end.Value)])
+		}
+		// Keep table inputs in metadata so clone detection distinguishes curried test cases.
+		meta["table"] = table.String()
+	}
+	if call.dynTitle {
+		// Original title-expression source, not an evaluated value.
+		name = strings.TrimSpace(src[tokens[call.titleIdx].Offset:tokens[call.commaIdx].Offset])
+		meta["title_dynamic"] = "true"
+	}
+
+	return parser.TestUnit{
+		Name:       name,
+		FilePath:   f.path,
+		StartLine:  tokens[call.nameIdx].Line,
+		EndLine:    tokens[call.closeIdx].Line,
+		Kind:       "unit",
+		RawBody:    rawBody,
+		Assertions: assertionStrings,
+		EmptyBody:  emptyBody,
+		NeverRuns:  neverRuns,
+		Calls:      calls,
+		Scope:      strings.Join(scopes, " > "),
+		Meta:       meta,
+	}
 }
