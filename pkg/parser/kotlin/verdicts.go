@@ -31,6 +31,8 @@ func analyzeKotlinSource(src string) (string, []sourceRange, []sourceRange) {
 
 // kotlinClassRanges returns class/interface/object suite ranges and records
 // class-level @Disabled, @Ignore, or Kotest @Ignored plus @Nested metadata.
+// A range covers the whole declaration, so a test inside a constructor block
+// before the body belongs to the class.
 func kotlinClassRanges(src string) []sourceRange {
 	var ranges []sourceRange
 	for i := 0; i < len(src); {
@@ -44,13 +46,8 @@ func kotlinClassRanges(src string) []sourceRange {
 			i++
 			continue
 		}
-		open := findKotlinClassBody(src, i+length)
-		if open < 0 || open >= len(src) || src[open] != '{' {
-			i += length
-			continue
-		}
-		close := findMatchingBrace(src, open)
-		if close < 0 {
+		end := kotlinClassEnd(src, i+length)
+		if end < 0 {
 			i += length
 			continue
 		}
@@ -62,7 +59,7 @@ func kotlinClassRanges(src string) []sourceRange {
 			nested = nested || annotation.Name == "Nested"
 		}
 		_, className, _ := readIdent(src, skipWhitespaceAndComments(src, i+length))
-		ranges = append(ranges, sourceRange{start: open, end: close, name: className, disabled: disabled, nested: nested})
+		ranges = append(ranges, sourceRange{start: i + length, end: end, name: className, disabled: disabled, nested: nested})
 		i += length
 	}
 	return ranges
@@ -77,9 +74,10 @@ func kotlinClassKeyword(src string, i int) (string, int) {
 	return "", 0
 }
 
-// findKotlinClassBody reads a class header and returns only its top-level body
-// brace, retaining the FunSpec lambda fallback when a supertype has no body.
-func findKotlinClassBody(src string, start int) int {
+// kotlinClassEnd reads a class header and returns where the declaration ends:
+// its closing body brace, or the token behind the header when it has no body.
+// It returns -1 when the header cannot be read.
+func kotlinClassEnd(src string, start int) int {
 	i := skipWhitespaceAndComments(src, start)
 	_, name, i := readIdent(src, i)
 	if name == "" {
@@ -126,7 +124,6 @@ func findKotlinClassBody(src string, start int) int {
 		}
 		i = skipWhitespaceAndComments(src, end+1)
 	}
-	fallback := -1
 	if i < len(src) && src[i] == ':' {
 		i = skipWhitespaceAndComments(src, i+1)
 		for {
@@ -141,7 +138,6 @@ func findKotlinClassBody(src string, start int) int {
 				if end < 0 {
 					return -1
 				}
-				fallback = findLambdaInRange(src, typeStart, end+1)
 				i = skipWhitespaceAndComments(src, end+1)
 			}
 			if word, _, end := readIdent(src, i); word == "by" {
@@ -166,9 +162,9 @@ func findKotlinClassBody(src string, start int) int {
 	}
 	i = skipWhitespaceAndComments(src, i)
 	if i < len(src) && src[i] == '{' {
-		return i
+		return findMatchingBrace(src, i)
 	}
-	return fallback
+	return i
 }
 
 // skipKotlinAnnotation skips an annotation and its optional arguments. Only a
@@ -185,20 +181,6 @@ func skipKotlinAnnotation(src string, i int) int {
 		}
 	}
 	return i
-}
-
-// findLambdaInRange returns the first lambda brace within a source range.
-func findLambdaInRange(src string, start, end int) int {
-	for i := start; i < end; i++ {
-		if next := skipCommentsAndStrings(src, i); next != i {
-			i = next - 1
-			continue
-		}
-		if src[i] == '{' {
-			return i
-		}
-	}
-	return -1
 }
 
 // classAnnotationStart returns the earliest modifier or annotation offset

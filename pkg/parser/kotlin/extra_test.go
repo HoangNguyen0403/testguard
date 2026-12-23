@@ -589,3 +589,63 @@ func TestKotlinAdapter_DelegationEndsAfterLiteral(t *testing.T) {
 		})
 	}
 }
+
+// TestKotlinAdapter_ClassRangeCoversDeclaration pins that a class range spans
+// its whole declaration, so tests in a constructor block before the body still
+// belong to the class and see its disabled state, while a bodyless class does
+// not reach the declaration behind it.
+func TestKotlinAdapter_ClassRangeCoversDeclaration(t *testing.T) {
+	type want struct {
+		name  string
+		scope string
+		never bool
+	}
+	cases := []struct {
+		name string
+		src  string
+		want []want
+	}{
+		{
+			name: "ignored FunSpec with a companion body",
+			src:  `@Ignored class A : FunSpec({ test("empty") {} }) { companion object { val a = 1 } }`,
+			want: []want{{name: "empty", scope: "A", never: true}},
+		},
+		{
+			name: "ignored class with two lambda arguments",
+			src:  `@Ignored class A : Base(a = { 1 }, body = { test("empty") {} })`,
+			want: []want{{name: "empty", scope: "A", never: true}},
+		},
+		{
+			name: "FunSpec constructor block and body",
+			src:  `class A : FunSpec({ test("x") { run() } }) { @Test fun y() { run() } }`,
+			want: []want{{name: "x", scope: "A"}, {name: "y", scope: "A"}},
+		},
+		{
+			name: "bodyless disabled class before a test",
+			src:  "class Outer { @Disabled data class O(val i: Int)\n@Test fun after() {} }",
+			want: []want{{name: "after", scope: "Outer"}},
+		},
+		{
+			name: "bodyless inner class before a test",
+			src:  "@Disabled class Outer { class Inner(val i: Int) : Base({ 1 })\n@Test fun after() {} }",
+			want: []want{{name: "after", scope: "Outer", never: true}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := kotlin.NewAdapter().LocateTests([]byte(tc.src), "RangeTest.kt")
+			if err != nil {
+				t.Fatalf("LocateTests error: %v", err)
+			}
+			if len(units) != len(tc.want) {
+				t.Fatalf("expected %d units, got %d: %+v", len(tc.want), len(units), names(units))
+			}
+			for i, w := range tc.want {
+				if units[i].Name != w.name || units[i].Scope != w.scope || units[i].NeverRuns != w.never {
+					t.Errorf("unit %d: expected name=%q scope=%q never=%v, got name=%q scope=%q never=%v",
+						i, w.name, w.scope, w.never, units[i].Name, units[i].Scope, units[i].NeverRuns)
+				}
+			}
+		})
+	}
+}
