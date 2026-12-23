@@ -186,7 +186,7 @@ testguard rules
 
 ## Step 6: Integrate with CI
 
-Use the copyable GitHub Actions, GitLab CI, Azure Pipelines, and generic shell examples in the [README CI integration guide](README.md#ci-integration). They install the pinned TestGuard `v0.2.0`, preserve the raw JSON report, and leave the scanner's process exit code authoritative.
+Use the copyable GitHub Actions, GitLab CI, Azure Pipelines, and generic shell examples in the [README CI integration guide](README.md#ci-integration). They install the pinned TestGuard `v0.3.0`, preserve the raw JSON report, and leave the scanner's process exit code authoritative.
 
 For observation-only rollout, use the platform's native non-blocking setting described in the guide. Do not mask scan failures or treat an incomplete scan as a pass. The reusable GitHub workflow must be called by a full immutable commit SHA; use the standalone GitHub example if the job must be non-blocking.
 
@@ -329,4 +329,4 @@ exit "$scan_exit"
 - **Static Pattern Matching**: TestGuard uses static AST token analysis and pattern recognition. It does **not** execute test suites or run dynamic mutation testing.
 - **Documented Recall Gaps**: Constructs the engine deliberately does not report — cross-file assertion helpers, hollow tests hidden behind unreferenced nested-function assertions, BLoC shapes outside the modelled subset, and the adapter lexical boundaries — are listed in `ARCHITECTURE.md` §8. An empty findings array only means "nothing matched", never "the tests are effective".
 - **No Production Assurance Claims**: TestGuard does not certify that tests kill production bugs or satisfy behavioral correctness.
-- **Published Contract Boundary**: The JSON envelope and exit-code contract documented here are those of TestGuard `v0.2.0`; verify `testguard --version` before relying on a specific installed binary.
+- **Published Contract Boundary**: The JSON envelope and exit-code contract documented here are those of TestGuard `v0.3.0`; verify `testguard --version` before relying on a specific installed binary.

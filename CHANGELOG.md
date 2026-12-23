@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Changed
 - **More TypeScript and JavaScript tests are found**: tests with a name of their own are now read — made with `test.extend` or `mergeTests`, imported under another name, or called with fixtures such as `postgresTest('...', async ({ prisma }) => ...)` — and so are tests with an extra word behind the name, such as `it.effect('...', ...)` or `test.prop([...])('...', ...)`. An existing scan can therefore report more tests and new findings. Where the file does not show that a runner executes such a test, an empty one gets a note, not a Blocker.
 - **`GUARD-TS-FLOATING-ASSERT` reads checks over several lines**: a check without `await` such as `expect(async () => { ... }).rejects.toThrow()` can never fail, and it is now reported when it runs over several lines too. An existing scan can therefore report new warnings.
