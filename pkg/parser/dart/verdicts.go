@@ -177,7 +177,15 @@ func hasLibrarySkip(src string) bool {
 		if nameEnd == nameStart {
 			return false
 		}
-		name := src[nameStart:nameEnd]
+		lastNameStart := nameStart
+		for nameEnd+1 < len(src) && src[nameEnd] == '.' && isIdentStart(src[nameEnd+1]) {
+			lastNameStart = nameEnd + 1
+			nameEnd = lastNameStart + 1
+			for nameEnd < len(src) && isIdentPart(src[nameEnd]) {
+				nameEnd++
+			}
+		}
+		name := src[lastNameStart:nameEnd]
 		end := skipWhitespaceAndOnlyComments(src, nameEnd)
 		if end < len(src) && src[end] == '(' {
 			close := findMatchingParen(src, end)

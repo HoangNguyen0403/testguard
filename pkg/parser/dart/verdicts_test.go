@@ -246,6 +246,21 @@ func TestLocateTestsNeverRuns(t *testing.T) {
 			source: "import 'package:test/test.dart';\n@Skip('later')\nvoid main() {\n  test('a', () {});\n}\n",
 			want:   false,
 		},
+		{
+			name:   "prefixed library skip after library annotation",
+			source: "@unit.TestOn('vm')\n@unit.Skip('later')\nlibrary;\nimport 'package:test/test.dart' as unit;\nvoid main() { unit.test('a', () {}); }\n",
+			want:   true,
+		},
+		{
+			name:   "longer annotation name is not library skip",
+			source: "@Skipped('x')\nvoid main() {\n  test('a', () {});\n}\n",
+			want:   false,
+		},
+		{
+			name:   "other prefixed skip-like annotation is not library skip",
+			source: "@other.SkipWhile('y')\nvoid main() {\n  test('a', () {});\n}\n",
+			want:   false,
+		},
 	}
 	adapter := dart.NewAdapter()
 	for _, tc := range tests {
