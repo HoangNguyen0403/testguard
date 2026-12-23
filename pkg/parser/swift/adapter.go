@@ -425,6 +425,7 @@ func readIdent(src string, start int) (string, string, int) {
 
 type scopeEntry struct {
 	name     string
+	fullName string
 	depth    int
 	parents  []string
 	disabled bool
@@ -490,8 +491,11 @@ func parseSwiftAttributes(src string, start, end int) []SwiftAttribute {
 				break
 			}
 			attrName := attrPath
-			if attrPath == "Testing.Test" {
+			switch attrPath {
+			case "Testing.Test":
 				attrName = "Test"
+			case "Testing.Suite":
+				attrName = "Suite"
 			}
 
 			hasArgs := false
@@ -740,13 +744,14 @@ func collectSwiftTypeInfo(src, masked string) (map[string]swiftTypeInfo, map[int
 		}
 		fullName := name
 		if keyword == "extension" {
-			for j := afterName; j+1 < open && masked[j] == '.'; {
-				_, part, end := readIdent(masked, j+1)
+			for j := skipWhitespaceAndComments(masked, afterName); j < open && masked[j] == '.'; {
+				j = skipWhitespaceAndComments(masked, j+1)
+				_, part, end := readIdent(masked, j)
 				if part == "" {
 					break
 				}
 				fullName += "." + part
-				j = end
+				j = skipWhitespaceAndComments(masked, end)
 			}
 		} else if len(enclosing) > 0 {
 			fullName = enclosing[len(enclosing)-1].fullName + "." + name
@@ -768,7 +773,7 @@ func collectSwiftTypeInfo(src, masked string) (map[string]swiftTypeInfo, map[int
 	}
 	for name, count := range declarations {
 		if count > 1 {
-			delete(byName, name)
+			byName[name] = swiftTypeInfo{fullName: name}
 		}
 	}
 	return byName, byOffset
@@ -848,15 +853,43 @@ func swiftDisabledTypePrefix(fullName string, types map[string]swiftTypeInfo) bo
 	return false
 }
 
-// isTestCaseParent recognizes only names that establish XCTest execution;
-// another parent may be a protocol unrelated to XCTestCase.
-func isTestCaseParent(parents []string) bool {
-	for _, name := range parents {
-		if strings.HasSuffix(name, "TestCase") || strings.HasSuffix(name, "Tests") {
+// isTestCaseParent reports whether one of the parents proves that XCTest runs
+// the type. A parent the file declares itself proves it only through its own
+// parents; any other parent proves it by its name. seen stops at cycles.
+func isTestCaseParent(parents []string, owner string, types map[string]swiftTypeInfo, seen map[string]bool) bool {
+	for _, parent := range parents {
+		info, declared := findSwiftType(parent, owner, types)
+		if !declared {
+			if strings.HasSuffix(parent, "TestCase") || strings.HasSuffix(parent, "Tests") {
+				return true
+			}
+			continue
+		}
+		if info.keyword != "class" || seen[info.fullName] {
+			continue
+		}
+		seen[info.fullName] = true
+		if isTestCaseParent(info.parents, info.fullName, types, seen) {
 			return true
 		}
 	}
 	return false
+}
+
+// findSwiftType looks a name up as Swift does, from the types around owner to
+// the top level of the file.
+func findSwiftType(name, owner string, types map[string]swiftTypeInfo) (swiftTypeInfo, bool) {
+	for scope := owner; scope != ""; {
+		scope = scope[:max(strings.LastIndexByte(scope, '.'), 0)]
+		fullName := name
+		if scope != "" {
+			fullName = scope + "." + name
+		}
+		if info, ok := types[fullName]; ok {
+			return info, true
+		}
+	}
+	return swiftTypeInfo{}, false
 }
 
 // scanSwiftDecls walks src once and reports every function declaration with
@@ -897,9 +930,10 @@ func scanSwiftDecls(src, masked string, lineOffsets []int) []swiftDecl {
 		if _, ok := swiftTypeKeywordLen(src, i); ok {
 			if info, found := typeByOffset[i]; found {
 				depth++
-				entry := scopeEntry{name: info.name, depth: depth, parents: info.parents, disabled: info.disabled}
+				entry := scopeEntry{name: info.name, fullName: info.fullName, depth: depth, parents: info.parents, disabled: info.disabled}
 				if info.keyword == "extension" {
 					declared, exists := typeByName[info.fullName]
+					exists = exists && declared.keyword != ""
 					entry.disabled = entry.disabled || swiftDisabledTypePrefix(info.fullName, typeByName)
 					if exists {
 						entry.parents = declared.parents
@@ -916,7 +950,7 @@ func scanSwiftDecls(src, masked string, lineOffsets []int) []swiftDecl {
 		}
 
 		if strings.HasPrefix(src[i:], "func") && (i == 0 || !isIdentPart(src[i-1])) && (i+4 >= n || !isIdentPart(src[i+4])) {
-			if decl, next, ok := parseSwiftFuncDecl(src, masked, i, depth, scopeStack, lineOffsets); ok {
+			if decl, next, ok := parseSwiftFuncDecl(src, masked, i, depth, scopeStack, typeByName, lineOffsets); ok {
 				decls = append(decls, decl)
 				i = next
 				continue
@@ -934,7 +968,7 @@ func scanSwiftDecls(src, masked string, lineOffsets []int) []swiftDecl {
 // was found. depth is the brace depth at the keyword and scopeStack the
 // enclosing type scopes; a declaration whose scope depth matches depth is a
 // direct member of that type.
-func parseSwiftFuncDecl(src, masked string, funcOffset, depth int, scopeStack []scopeEntry, lineOffsets []int) (swiftDecl, int, bool) {
+func parseSwiftFuncDecl(src, masked string, funcOffset, depth int, scopeStack []scopeEntry, typeByName map[string]swiftTypeInfo, lineOffsets []int) (swiftDecl, int, bool) {
 	n := len(src)
 	attrs := parseSwiftAttributes(masked, findSwiftAttrStart(masked, funcOffset), funcOffset)
 
@@ -993,7 +1027,7 @@ func parseSwiftFuncDecl(src, masked string, funcOffset, depth int, scopeStack []
 	typeMethod, hidden := swiftFuncModifiers(masked, findSwiftAttrStart(masked, funcOffset), funcOffset)
 	isXCTest := eligibleMember && isXCTestName(funcName) && !takesParams &&
 		!typeMethod && swiftReturnsVoid(masked[closeParen+1:k])
-	emptyCertain := hasTestAttr || eligibleMember && isTestCaseParent(scopeStack[len(scopeStack)-1].parents) && !hidden
+	emptyCertain := hasTestAttr || eligibleMember && isTestCaseParent(scopeStack[len(scopeStack)-1].parents, scopeStack[len(scopeStack)-1].fullName, typeByName, make(map[string]bool)) && !hidden
 	neverRuns := isMember && scopeStack[len(scopeStack)-1].disabled
 
 	return swiftDecl{
@@ -1033,6 +1067,8 @@ func swiftTypeKeywordLen(src string, i int) (int, bool) {
 		return 5, true
 	case strings.HasPrefix(src[i:], "actor "):
 		return 6, true
+	case strings.HasPrefix(src[i:], "protocol "):
+		return 9, true
 	}
 	return 0, false
 }

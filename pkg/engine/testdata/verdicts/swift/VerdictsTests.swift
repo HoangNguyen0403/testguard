@@ -110,3 +110,6 @@ extension A.Cases { func testS3() { render() } }
 
 @Suite(.disabled()) struct Top { struct Sub {} }
 extension Top.Sub { @Test func s6() {} }
+
+protocol IntegrationTests {}
+class Fake: IntegrationTests { func testA() {} }

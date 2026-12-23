@@ -97,6 +97,32 @@ enum D { class Cases: XCTestCase {} }
 enum D { struct Cases {} }
 #endif
 extension D.Cases { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
+		{name: "comment-spaced extension path inherits disabled suite", source: `struct Outer { @Suite(.disabled()) struct Inner {} }
+extension Outer /* comment */ . Inner { @Test func a() {} }`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true, NeverRuns: true}},
+		{name: "line-broken extension path inherits disabled suite", source: `struct Outer { @Suite(.disabled()) struct Inner {} }
+extension Outer
+    .Inner { @Test func a() {} }`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true, NeverRuns: true}},
+		{name: "qualified Swift Testing suite disables nested tests", source: `@Testing.Suite(.disabled()) struct Q { @Test func a() {} }`, found: true, want: parser.TestUnit{Name: "a", EmptyBody: true, NeverRuns: true}},
+		{name: "declared protocol parent is not a test-case proof", source: `protocol IntegrationTests {}
+class Fake: IntegrationTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "declared class parent without proof is not a test-case proof", source: `class PlainTests {}
+class Child: PlainTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "declared XCTest parent proves child test case", source: `class RealTests: XCTestCase {}
+class GrandChild: RealTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "undeclared parent suffix proves test case", source: `class Unknown: SharedTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "one proving parent is sufficient", source: `protocol IntegrationTests {}
+class Mixed: XCTestCase, IntegrationTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA", EmptyBody: true}},
+		{name: "duplicate parent name proves nothing", source: `#if DEBUG
+class SharedTests {}
+#else
+class SharedTests {}
+#endif
+class Child: SharedTests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "parent proof stops at a cycle", source: `class First: Second {}
+class Second: First {}
+class Child: First { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
+		{name: "test-case-like parent cycle proves nothing", source: `class ATests: BTests {}
+class BTests: ATests { func testA() {} }`, found: true, want: parser.TestUnit{Name: "testA"}},
 		{name: "unknown nested extension stays uncertain", source: `class LoginTests: XCTestCase { }
 extension LoginTests.Unknown { func testA() { render() } }`, found: true, want: parser.TestUnit{Name: "testA", Calls: []string{"render"}}},
 		{name: "calls ignore comments", source: "@Test func a() {\n // check() later\n render() /* open() */\n}", found: true, want: parser.TestUnit{Name: "a", Calls: []string{"render"}}},
