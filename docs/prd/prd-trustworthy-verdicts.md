@@ -51,6 +51,7 @@ The final review of the finished code (step R) found cases where a Blocker was s
 After the owner's validation, a check on 34 further public projects (about 70,000 tests) found one more error of this branch:
 
 17. **Swift tests below `import struct …` disappeared.** The search for types took that line, or a closure parameter named `actor`, for a type declaration, and the next class lost its tests: 221 in swift-nio. Fixed. Apart from that, those projects lose no test they should have, and all 11 Blockers outside the test suites of Kotest and Vitest are really empty tests.
+18. **A text over several lines hid the brackets behind it (Kotlin and Swift).** The review of the next change found it. In `@Disabled class A { val a = run { """ … """ } … }` or below `@Test(.disabled("""…"""))` the end of the class or of the mark was not seen, so an empty test that is switched off got a Blocker. Fixed. The case does not occur in the 53 projects checked. One rare form is left for the next change: an `@Ignored` Kotest class with a constructor block and a body of its own.
 
 The result for the eight projects stayed at 6 Blockers and 2,129 notes. OkHttp now counts 2,918 tests instead of 2,919, because `invalidHost` carries `@Disabled // This may fail in DNS lookup …`.
 
