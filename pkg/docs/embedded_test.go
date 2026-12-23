@@ -49,7 +49,7 @@ func TestZeroRuleDocumentsBothVerdicts(t *testing.T) {
 	if doc.Title != "Empty Test / No Check Found" {
 		t.Errorf("unexpected title %q", doc.Title)
 	}
-	wantDescription := "Blocker: the test body has no statements. Advisory: no check was recognised in the test, or in the helpers of the same file that TestGuard can follow, one level deep. The note names the calls to look at first. Tests that the file marks as skipped are left out; in Go, t.Skip is an ordinary statement and does not count as a mark."
+	wantDescription := "Blocker: the test body has no statements, and the file shows that the test runs. Advisory: no check was recognised in the test, or in the helpers of the same file that TestGuard can follow, one level deep; or the test is empty, but nothing in the file shows that it runs. The note names the calls to look at first. Tests that the file marks as skipped are left out; in Go, t.Skip is an ordinary statement and does not count as a mark."
 	if doc.Description != wantDescription {
 		t.Errorf("unexpected description %q", doc.Description)
 	}
