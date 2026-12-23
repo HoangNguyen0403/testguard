@@ -1,7 +1,6 @@
 package typescript
 
 import (
-	"bytes"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -56,47 +55,52 @@ func (a *Adapter) IsGenerated(filePath string, header []byte) bool {
 // generated. The header may end in the middle of a comment: what is there is
 // read.
 func generatedHeaderComment(header []byte) bool {
+	src := string(header)
 	i := 0
-	if bytes.HasPrefix(header, []byte{0xEF, 0xBB, 0xBF}) {
-		i = 3
+	// The mark is white space too, but only in front of `#!` does its width
+	// matter here.
+	if strings.HasPrefix(src, "\uFEFF") {
+		i = len("\uFEFF")
 	}
-	if bytes.HasPrefix(header[i:], []byte("#!")) {
-		end := bytes.IndexByte(header[i:], '\n')
-		if end < 0 {
-			return false
+	if strings.HasPrefix(src[i:], "#!") {
+		for i < len(src) && !isLineCommentBreak(src, i) {
+			i++
 		}
-		i += end + 1
 	}
-	var comments []byte
-	for i < len(header) {
-		switch c := header[i]; {
+	var comments strings.Builder
+	for i < len(src) {
+		if width := parser.UnicodeSpaceLen(src[i:]); width > 0 {
+			i += width
+			continue
+		}
+		switch c := src[i]; {
 		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
 			i++
-		case c == '/' && i+1 < len(header) && header[i+1] == '/':
+		case c == '/' && i+1 < len(src) && src[i+1] == '/':
 			start := i
 			i += 2
-			for i < len(header) && header[i] != '\n' && header[i] != '\r' {
+			for i < len(src) && !isLineCommentBreak(src, i) {
 				i++
 			}
-			comments = append(comments, header[start:i]...)
-			comments = append(comments, ' ')
-		case c == '/' && i+1 < len(header) && header[i+1] == '*':
+			comments.WriteString(src[start:i])
+			comments.WriteByte(' ')
+		case c == '/' && i+1 < len(src) && src[i+1] == '*':
 			start := i
 			i += 2
-			if end := bytes.Index(header[i:], []byte("*/")); end >= 0 {
+			if end := strings.Index(src[i:], "*/"); end >= 0 {
 				i += end + 2
 			} else {
-				i = len(header)
+				i = len(src)
 			}
-			comments = append(comments, header[start:i]...)
-			comments = append(comments, ' ')
+			comments.WriteString(src[start:i])
+			comments.WriteByte(' ')
 		default:
-			i = len(header) // the first code ends the search
+			i = len(src) // the first code ends the search
 		}
 	}
-	lower := bytes.ToLower(comments)
+	lower := strings.ToLower(comments.String())
 	for _, marker := range []string{"@generated", "code generated", "auto-generated", "do not edit"} {
-		if bytes.Contains(lower, []byte(marker)) {
+		if strings.Contains(lower, marker) {
 			return true
 		}
 	}

@@ -29,27 +29,40 @@ type Token struct {
 	Line   int
 }
 
-// jsxElement is an open JSX element. tagOpen reports that its opening tag is
-// still being read, in which case tagOffset and tagLine locate the `<` so the
-// whole tag becomes one punctuation token when it ends.
-type jsxElement struct {
-	exprDepth int
-	tagOpen   bool
-	tagOffset int
-	tagLine   int
+// openKind is what an unfinished construct on the lexer's stack is.
+type openKind int
+
+const (
+	jsxTagOpen     openKind = iota // the opening tag is still being read
+	jsxElementText                 // the tag is complete, its children are read
+	templateOpen                   // a template literal is still being read
+)
+
+// openEntry is an unfinished construct: a JSX element or a template literal.
+// depth is the brace depth it belongs to; offset and line locate its start so
+// the whole construct becomes one token and a fault reports where it began.
+type openEntry struct {
+	kind   openKind
+	depth  int
+	offset int
+	line   int
 }
 
 // Lexer scans JavaScript and TypeScript source text into tokens.
 type Lexer struct {
-	src          string
-	n            int
-	pos          int
-	line         int
-	enableJSX    bool
-	jsxStack     []jsxElement
-	openTags     int
-	jsxExprDepth int
-	scanErr      error
+	src       string
+	n         int
+	pos       int
+	line      int
+	enableJSX bool
+	openStack []openEntry
+	// openCount counts the entries that are still being read: an open tag or an
+	// open template. While it is not zero, no token is reported.
+	openCount  int
+	braceDepth int
+	// delims holds the brackets of the reported tokens, balanced or not.
+	delims  []string
+	scanErr error
 	// closingTags holds, per element name, the offset of its last closing tag.
 	// It is built once, when a `<Name>(` candidate first needs it.
 	closingTags map[string]int
@@ -76,20 +89,20 @@ func (l *Lexer) fail(line int, reason string) {
 // trackDelimiter keeps the stream structurally honest: an unclosed or
 // mismatched bracket means the tokens no longer describe the source, so the
 // scan is reported as failed instead of returning a partial test list.
-func (l *Lexer) trackDelimiter(stack *[]string, value string, line int) {
+func (l *Lexer) trackDelimiter(value string, line int) {
 	switch value {
 	case "(", "[", "{":
-		*stack = append(*stack, value)
+		l.delims = append(l.delims, value)
 	case ")", "]", "}":
-		if len(*stack) == 0 {
+		if len(l.delims) == 0 {
 			l.fail(line, fmt.Sprintf("unexpected %q", value))
 			return
 		}
-		top := (*stack)[len(*stack)-1]
+		top := l.delims[len(l.delims)-1]
 		if delimiterPairs[top] != value {
 			l.fail(line, fmt.Sprintf("%q closes %q", value, top))
 		}
-		*stack = (*stack)[:len(*stack)-1]
+		l.delims = l.delims[:len(l.delims)-1]
 	}
 }
 
@@ -127,41 +140,57 @@ func isDigit(c byte) bool {
 	return c >= '0' && c <= '9'
 }
 
-// appendToken reports tok unless an opening tag is still being read: everything
-// inside a tag belongs to that tag's single punctuation token. The previous
-// token is tracked either way, because an expression inside a tag still needs
-// it to tell a regular expression from a division.
+// appendToken reports tok unless a tag or template is still being read:
+// everything inside either belongs to that construct's single token. The
+// previous token is tracked either way, because an expression inside them still
+// needs it to tell a regular expression from a division. The bracket stack
+// describes the reported tokens and nothing else, so it changes here, only for
+// a token that is reported.
 func (l *Lexer) appendToken(tokens *[]Token, prevToken *string, tok Token, prev string) {
-	if l.openTags == 0 {
+	if l.openCount == 0 {
+		l.trackDelimiter(tok.Value, tok.Line)
 		*tokens = append(*tokens, tok)
 	}
 	*prevToken = prev
 }
 
+// topOpen returns the innermost construct, when it stands at the current brace
+// depth. Its kind says which text mode applies.
+func (l *Lexer) topOpen() (openEntry, bool) {
+	if len(l.openStack) == 0 {
+		return openEntry{}, false
+	}
+	top := l.openStack[len(l.openStack)-1]
+	if l.braceDepth != top.depth {
+		return openEntry{}, false
+	}
+	return top, true
+}
+
 // inJSXTag reports whether the innermost element's opening tag is being read.
 func (l *Lexer) inJSXTag() bool {
-	if len(l.jsxStack) == 0 {
-		return false
-	}
-	top := l.jsxStack[len(l.jsxStack)-1]
-	return top.tagOpen && l.jsxExprDepth == top.exprDepth
+	top, ok := l.topOpen()
+	return ok && top.kind == jsxTagOpen
 }
 
 // inJSXText reports whether the innermost element's tag is complete, so its
 // children are being read.
 func (l *Lexer) inJSXText() bool {
-	if len(l.jsxStack) == 0 {
-		return false
-	}
-	top := l.jsxStack[len(l.jsxStack)-1]
-	return !top.tagOpen && l.jsxExprDepth == top.exprDepth
+	top, ok := l.topOpen()
+	return ok && top.kind == jsxElementText
+}
+
+// inTemplate reports whether the innermost template's text is being read.
+func (l *Lexer) inTemplate() bool {
+	top, ok := l.topOpen()
+	return ok && top.kind == templateOpen
 }
 
 // Tokenize processes the entire source and returns all non-comment tokens.
 func (l *Lexer) Tokenize() []Token {
 	var tokens []Token
-	var delims []string
 	l.scanErr = nil
+	l.delims = nil
 	prevToken := ""
 
 	for l.pos < l.n {
@@ -176,7 +205,14 @@ func (l *Lexer) Tokenize() []Token {
 			}
 		}
 
-		// 2. In JSX Children text mode (between opening tag and closing tag or child element/expression)
+		// 2. A template is read the same way. A `$` in front of `{` is stepped
+		// over alone so the `{` reaches the shared code below: one place tracks
+		// the brace depth, the delimiter stack and the previous token.
+		if l.inTemplate() && !l.scanTemplateText(&tokens, &prevToken) {
+			continue
+		}
+
+		// 3. In JSX Children text mode (between opening tag and closing tag or child element/expression)
 		if l.enableJSX && l.inJSXText() {
 			c := l.src[l.pos]
 			if c != '<' && c != '{' {
@@ -280,20 +316,14 @@ func (l *Lexer) Tokenize() []Token {
 
 		// Template literal: `...`
 		if c == '`' {
-			start := l.pos
-			startLine := l.line
-			end, closed := l.scanTemplate(l.pos)
-			if !closed {
-				l.fail(startLine, "unterminated template literal")
-			}
-			l.pos = end
-			tok := Token{
-				Type:   TokenTemplate,
-				Value:  l.src[start:l.pos],
-				Offset: start,
-				Line:   startLine,
-			}
-			l.appendToken(&tokens, &prevToken, tok, tok.Value)
+			l.openCount++
+			l.openStack = append(l.openStack, openEntry{
+				kind:   templateOpen,
+				depth:  l.braceDepth,
+				offset: l.pos,
+				line:   l.line,
+			})
+			l.pos++
 			continue
 		}
 
@@ -328,7 +358,11 @@ func (l *Lexer) Tokenize() []Token {
 				Offset: start,
 				Line:   startLine,
 			}
-			l.appendToken(&tokens, &prevToken, tok, val)
+			prev := val
+			if prevToken == "." || prevToken == "?." {
+				prev = propertyName
+			}
+			l.appendToken(&tokens, &prevToken, tok, prev)
 			continue
 		}
 
@@ -348,7 +382,7 @@ func (l *Lexer) Tokenize() []Token {
 				if l.pos < l.n && l.src[l.pos] == '>' {
 					l.pos++
 				}
-				l.jsxStack = l.jsxStack[:len(l.jsxStack)-1]
+				l.openStack = l.openStack[:len(l.openStack)-1]
 				tok := Token{
 					Type:   TokenPunct,
 					Value:  l.src[start:l.pos],
@@ -361,19 +395,23 @@ func (l *Lexer) Tokenize() []Token {
 
 			// Fragment opener <> or opening tag <Tag .../>
 			if l.isJSXTagStart(prevToken) {
-				el := jsxElement{
-					exprDepth: l.jsxExprDepth,
-					tagOpen:   true,
-					tagOffset: l.pos,
-					tagLine:   l.line,
+				el := openEntry{
+					kind:   jsxTagOpen,
+					depth:  l.braceDepth,
+					offset: l.pos,
+					line:   l.line,
 				}
 				l.pos++                  // skip '<'
 				if l.src[l.pos] != '>' { // a fragment has no name or type arguments
 					l.pos = jsxNameEnd(l.src, l.pos)
-					l.skipJSXTypeArguments()
+					typeArgsLine := l.line
+					if !l.skipJSXTypeArguments() {
+						l.fail(typeArgsLine, "unterminated type arguments")
+						l.pos = l.n
+					}
 				}
-				l.openTags++
-				l.jsxStack = append(l.jsxStack, el)
+				l.openCount++
+				l.openStack = append(l.openStack, el)
 				continue
 			}
 		}
@@ -383,10 +421,9 @@ func (l *Lexer) Tokenize() []Token {
 			start := l.pos
 			startLine := l.line
 			l.pos++
-			if l.enableJSX && len(l.jsxStack) > 0 {
-				l.jsxExprDepth++
+			if len(l.openStack) > 0 {
+				l.braceDepth++
 			}
-			l.trackDelimiter(&delims, "{", startLine)
 			tok := Token{
 				Type:   TokenPunct,
 				Value:  "{",
@@ -400,10 +437,9 @@ func (l *Lexer) Tokenize() []Token {
 			start := l.pos
 			startLine := l.line
 			l.pos++
-			if l.enableJSX && len(l.jsxStack) > 0 && l.jsxExprDepth > 0 {
-				l.jsxExprDepth--
+			if len(l.openStack) > 0 && l.braceDepth > 0 {
+				l.braceDepth--
 			}
-			l.trackDelimiter(&delims, "}", startLine)
 			tok := Token{
 				Type:   TokenPunct,
 				Value:  "}",
@@ -425,30 +461,42 @@ func (l *Lexer) Tokenize() []Token {
 			Offset: start,
 			Line:   startLine,
 		}
-		l.trackDelimiter(&delims, tok.Value, startLine)
 		l.appendToken(&tokens, &prevToken, tok, tok.Value)
 	}
 
-	if l.scanErr == nil && l.openTags > 0 {
-		for i := len(l.jsxStack) - 1; i >= 0; i-- {
-			if l.jsxStack[i].tagOpen {
-				l.fail(l.jsxStack[i].tagLine, "unterminated JSX tag")
-				break
+	if l.scanErr == nil && l.openCount > 0 {
+		for i := len(l.openStack) - 1; i >= 0; i-- {
+			el := l.openStack[i]
+			if el.kind == jsxElementText {
+				continue
 			}
+			if el.kind == templateOpen {
+				l.fail(el.line, "unterminated template literal")
+			} else {
+				l.fail(el.line, "unterminated JSX tag")
+			}
+			break
 		}
 	}
-	if l.scanErr == nil && len(delims) > 0 {
-		l.fail(l.line, fmt.Sprintf("unclosed %q", delims[len(delims)-1]))
+	if l.scanErr == nil && len(l.delims) > 0 {
+		l.fail(l.line, fmt.Sprintf("unclosed %q", l.delims[len(l.delims)-1]))
 	}
 
 	return tokens
 }
 
+// propertyName is the previous token after an identifier that follows `.` or
+// `?.`: a property name starts neither an expression nor a regular expression,
+// even when it is spelled like a keyword, and no source produces this value.
+const propertyName = "property name"
+
 func isRegexStarterToken(prevToken string) bool {
 	switch prevToken {
-	case "", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";",
+	// A `.` is here because `...` is three of them: nothing but a regular
+	// expression can start with `/` behind one.
+	case "", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", ".",
 		"return", "typeof", "case", "default", "void", "delete", "throw", "await", "yield",
-		"=>", "&&", "||", "??", "==", "===", "!=", "!==", "+", "-", "*", "<", ">", "<=", ">=", "...",
+		"=>", "&&", "||", "??", "==", "===", "!=", "!==", "+", "-", "*", "<", ">", "<=", ">=",
 		"in", "of", "else", "instanceof":
 		return true
 	default:
@@ -515,9 +563,9 @@ func (l *Lexer) scanRegex(pos int) (int, bool) {
 }
 
 // punctTokenLen returns the width of the punctuation token starting at start.
-// It is the single table for multi-character punctuation: the main token loop
-// and interpolation scanning share it, so a regex-vs-division decision after
-// `=>`, `&&` or `++` matches the token stream callers actually see.
+// It is the single table for multi-character punctuation, so a regex-vs-division
+// decision after `=>`, `&&` or `++` matches the token stream callers actually
+// see.
 func punctTokenLen(src string, start int) int {
 	if start+1 >= len(src) {
 		return 1
@@ -526,7 +574,7 @@ func punctTokenLen(src string, start int) int {
 	case "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=":
 		if start+2 < len(src) {
 			switch src[start : start+3] {
-			case "===", "!==", "...":
+			case "===", "!==":
 				return 3
 			}
 		}
@@ -535,145 +583,11 @@ func punctTokenLen(src string, start int) int {
 	return 1
 }
 
-// scanTemplate consumes a template literal starting at pos, which must hold a
-// backtick. Interpolations are scanned recursively, so a template nested inside
-// `${...}` and braces or backticks inside nested strings cannot end the literal
-// early.
-func (l *Lexer) scanTemplate(pos int) (int, bool) {
-	for i := pos + 1; i < l.n; {
-		switch c := l.src[i]; c {
-		case '\\':
-			if i+1 < l.n && l.src[i+1] == '\n' {
-				l.line++
-			}
-			i += 2
-		case '`':
-			return i + 1, true
-		case '$':
-			if i+1 < l.n && l.src[i+1] == '{' {
-				end, closed := l.scanInterpolation(i + 2)
-				if !closed {
-					return end, false
-				}
-				i = end
-				continue
-			}
-			i++
-		case '\n':
-			l.line++
-			i++
-		default:
-			i++
-		}
-	}
-	return l.n, false
-}
-
-// scanInterpolation consumes the expression of a `${` interpolation, starting
-// just past its opening brace, and returns the offset just past the matching
-// closing brace. It tracks the preceding significant token so a regex literal
-// and a division operator are told apart with the same decision model as the
-// main token loop; a regex pattern is skipped with escape, character-class and
-// flag awareness, so its quotes, backticks, braces and slashes cannot end the
-// interpolation early. A construct that cannot be closed still returns false,
-// which surfaces as an unterminated template instead of a truncated scan.
-func (l *Lexer) scanInterpolation(pos int) (int, bool) {
-	depth := 1
-	prev := "{" // the `${` opening brace precedes the expression
-	for i := pos; i < l.n; {
-		switch c := l.src[i]; c {
-		case '{':
-			depth++
-			prev = "{"
-			i++
-		case '}':
-			depth--
-			i++
-			if depth == 0 {
-				return i, true
-			}
-			prev = "}"
-		case '`':
-			end, closed := l.scanTemplate(i)
-			if !closed {
-				return end, false
-			}
-			prev = l.src[i:end]
-			i = end
-		case '\'', '"':
-			end, closed := l.scanQuoted(i)
-			if !closed {
-				return end, false
-			}
-			prev = l.src[i:end]
-			i = end
-		case '/':
-			if i+1 < l.n && l.src[i+1] == '/' {
-				for i < l.n && l.src[i] != '\n' {
-					i++
-				}
-				continue
-			}
-			if i+1 < l.n && l.src[i+1] == '*' {
-				i += 2
-				for i+1 < l.n && !(l.src[i] == '*' && l.src[i+1] == '/') {
-					if l.src[i] == '\n' {
-						l.line++
-					}
-					i++
-				}
-				if i+1 < l.n {
-					i += 2
-				} else {
-					i = l.n
-				}
-				continue
-			}
-			if isRegexStarterToken(prev) {
-				if end, closed := l.scanRegex(i); closed {
-					prev = l.src[i:end]
-					i = end
-					continue
-				}
-			}
-			if i+1 < l.n && l.src[i+1] == '=' {
-				prev = "/="
-				i += 2
-				continue
-			}
-			prev = "/"
-			i++
-		case '\n':
-			l.line++
-			i++
-		default:
-			switch {
-			case isIdentStart(c):
-				start := i
-				for i < l.n && isIdentPart(l.src[i]) {
-					i++
-				}
-				prev = l.src[start:i]
-			case isDigit(c):
-				start := i
-				for i < l.n && (isIdentPart(l.src[i]) || l.src[i] == '.') {
-					i++
-				}
-				prev = l.src[start:i]
-			default:
-				width := punctTokenLen(l.src, i)
-				prev = l.src[i : i+width]
-				i += width
-			}
-		}
-	}
-	return l.n, false
-}
-
 func isExpressionStarterToken(prevToken string) bool {
 	switch prevToken {
 	case "", "(", ",", "=", ":", "?", "[", "{", "}", ";", "=>", "&&", "||", "??", "!",
-		"return", "yield", "default", "await", "case":
+		"return", "yield", "default", "await", "case",
+		"void", "typeof", "delete", "throw", "else", "do":
 		return true
 	default:
 		return false
@@ -681,19 +595,14 @@ func isExpressionStarterToken(prevToken string) bool {
 }
 
 func isArrowGeneric(src string, pos int) bool {
-	i := pos + 1
-	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
-		i++
-	}
+	i := afterSpace(src, pos+1)
 	if i >= len(src) || !isIdentStart(src[i]) {
 		return false
 	}
 	for i < len(src) && isIdentPart(src[i]) {
 		i++
 	}
-	for i < len(src) && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
-		i++
-	}
+	i = afterSpace(src, i)
 	if i >= len(src) {
 		return false
 	}
@@ -702,9 +611,38 @@ func isArrowGeneric(src string, pos int) bool {
 	}
 	if strings.HasPrefix(src[i:], "extends") {
 		after := i + len("extends")
-		if after < len(src) && (src[after] == ' ' || src[after] == '\t' || src[after] == '\r' || src[after] == '\n' || src[after] == '{') {
+		if after >= len(src) || !isIdentPart(src[after]) {
 			return true
 		}
+	}
+	return false
+}
+
+// scanTemplateText reads one step of a template's text. `\` takes the next byte
+// with it, a backtick ends the template, and line breaks are counted. It reports
+// true when a `$` in front of `{` was stepped over, so the caller reads the `{`
+// with the shared brace code.
+func (l *Lexer) scanTemplateText(tokens *[]Token, prevToken *string) bool {
+	switch c := l.src[l.pos]; {
+	case c == '\\':
+		l.pos++
+		if l.pos < l.n {
+			if l.src[l.pos] == '\n' {
+				l.line++
+			}
+			l.pos++
+		}
+	case c == '`':
+		l.pos++
+		l.finishTemplate(tokens, prevToken)
+	case c == '$' && l.pos+1 < l.n && l.src[l.pos+1] == '{':
+		l.pos++
+		return true
+	case c == '\n':
+		l.line++
+		l.pos++
+	default:
+		l.pos++
 	}
 	return false
 }
@@ -772,20 +710,35 @@ func (l *Lexer) scanJSXTag(tokens *[]Token, prevToken *string) {
 // the element's text follows. The whole tag is one punctuation token; a tag
 // nested inside another tag's expression stays inside that token.
 func (l *Lexer) finishJSXTag(tokens *[]Token, prevToken *string, selfClosing bool) {
-	el := l.jsxStack[len(l.jsxStack)-1]
+	el := l.openStack[len(l.openStack)-1]
 	if selfClosing {
-		l.jsxStack = l.jsxStack[:len(l.jsxStack)-1]
+		l.openStack = l.openStack[:len(l.openStack)-1]
 	} else {
-		l.jsxStack[len(l.jsxStack)-1].tagOpen = false
+		l.openStack[len(l.openStack)-1].kind = jsxElementText
 	}
-	l.openTags--
+	l.openCount--
 	tok := Token{
 		Type:   TokenPunct,
-		Value:  l.src[el.tagOffset:l.pos],
-		Offset: el.tagOffset,
-		Line:   el.tagLine,
+		Value:  l.src[el.offset:l.pos],
+		Offset: el.offset,
+		Line:   el.line,
 	}
 	l.appendToken(tokens, prevToken, tok, ">")
+}
+
+// finishTemplate removes the template that just closed and reports it as one
+// token, as a template has always been reported.
+func (l *Lexer) finishTemplate(tokens *[]Token, prevToken *string) {
+	el := l.openStack[len(l.openStack)-1]
+	l.openStack = l.openStack[:len(l.openStack)-1]
+	l.openCount--
+	tok := Token{
+		Type:   TokenTemplate,
+		Value:  l.src[el.offset:l.pos],
+		Offset: el.offset,
+		Line:   el.line,
+	}
+	l.appendToken(tokens, prevToken, tok, tok.Value)
 }
 
 // isJSXTagStart reports whether the `<` at pos opens a fragment or an element.
@@ -840,11 +793,32 @@ func jsxNameEnd(src string, pos int) int {
 	return pos
 }
 
-// afterSpace returns the offset of the first byte at or after pos that is not
-// ASCII white space.
+// afterSpace returns the offset of the first byte at or after pos that is
+// neither white space nor a comment, so a comment between a name and what
+// follows it changes nothing.
 func afterSpace(src string, pos int) int {
-	for pos < len(src) && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n') {
-		pos++
+	for pos < len(src) {
+		if width := parser.UnicodeSpaceLen(src[pos:]); width > 0 {
+			pos += width
+			continue
+		}
+		switch c := src[pos]; {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			pos++
+		case c == '/' && pos+1 < len(src) && src[pos+1] == '/':
+			pos += 2
+			for pos < len(src) && !isLineCommentBreak(src, pos) {
+				pos++
+			}
+		case c == '/' && pos+1 < len(src) && src[pos+1] == '*':
+			end := strings.Index(src[pos+2:], "*/")
+			if end < 0 {
+				return len(src)
+			}
+			pos += end + 4
+		default:
+			return pos
+		}
 	}
 	return pos
 }
@@ -874,11 +848,13 @@ func (l *Lexer) jsxClosingTags() map[string]int {
 // element name (`<Table<{ n: number }> rows={...} />`). It tracks angle depth
 // only outside (), [] and {} so object, function and tuple types may contain
 // `>` freely, and it skips strings, template literals and comments. The `>` of
-// `=>` never closes the list. An unterminated list leaves the lexer untouched,
-// so malformed input still reports the usual delimiter error.
-func (l *Lexer) skipJSXTypeArguments() {
+// `=>` never closes the list. It reports false when the list has no end, leaving
+// the lexer untouched; a list with no end is a fault in valid code, so the
+// caller fails at once instead of looking on from every tag, which would take
+// quadratic time. A position that holds no list reports true.
+func (l *Lexer) skipJSXTypeArguments() bool {
 	if l.pos >= l.n || l.src[l.pos] != '<' {
-		return
+		return true
 	}
 	pos, line := l.pos, l.line
 	angle, nest := 0, 0
@@ -901,7 +877,7 @@ func (l *Lexer) skipJSXTypeArguments() {
 				pos++
 			}
 			if pos >= l.n {
-				return
+				return false
 			}
 			pos++
 		case c == '/' && pos+1 < l.n && l.src[pos+1] == '/':
@@ -911,7 +887,7 @@ func (l *Lexer) skipJSXTypeArguments() {
 		case c == '/' && pos+1 < l.n && l.src[pos+1] == '*':
 			end := strings.Index(l.src[pos+2:], "*/")
 			if end < 0 {
-				return
+				return false
 			}
 			line += strings.Count(l.src[pos:pos+2+end], "\n")
 			pos += end + 4
@@ -923,7 +899,7 @@ func (l *Lexer) skipJSXTypeArguments() {
 		case c == ')' || c == ']' || c == '}':
 			nest--
 			if nest < 0 {
-				return
+				return false
 			}
 			pos++
 		case c == '<' && nest == 0:
@@ -934,10 +910,11 @@ func (l *Lexer) skipJSXTypeArguments() {
 			pos++
 			if angle == 0 {
 				l.pos, l.line = pos, line
-				return
+				return true
 			}
 		default:
 			pos++
 		}
 	}
+	return false
 }

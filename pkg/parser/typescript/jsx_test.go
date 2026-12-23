@@ -7,10 +7,10 @@ import (
 	ts "github.com/HoangNguyen0403/testguard/pkg/parser/typescript"
 )
 
-// TestJSXSourceKeepsEveryTest reads one TSX shape per case and proves the scan
-// is neither truncated nor shifted: the body holds the shape, then an
-// assertion, and a second test follows. A tag or string that is read wrongly
-// swallows everything behind it, so the second test disappears.
+// TestJSXSourceKeepsEveryTest reads one TSX or template shape per case and
+// proves the scan is neither truncated nor shifted: the body holds the shape,
+// then an assertion, and a second test follows. A tag, template or string that
+// is read wrongly swallows everything behind it, so the second test disappears.
 func TestJSXSourceKeepsEveryTest(t *testing.T) {
 	cases := []struct{ name, body string }{
 		{
@@ -81,36 +81,125 @@ func TestJSXSourceKeepsEveryTest(t *testing.T) {
 			"elements nested in attribute expressions",
 			`render(<A a={<B b={<C c={<D>it's</D>}>isn't</C>}>don't</B>}>can't</A>);`,
 		},
+		{
+			"element in a template in an attribute",
+			"render(<Panel caption={" + tick + "${<Badge>Don't hide</Badge>}" + tick + "} />);",
+		},
+		{
+			"element in a template outside an attribute",
+			"const html = " + tick + "<p>${renderToString(<Badge>Don't hide</Badge>)}</p>" + tick + ";",
+		},
+		{
+			"template in a template in an attribute of an element with an apostrophe",
+			"render(<A title={" + tick + "a ${" + tick + "b ${c}" + tick + "} d" + tick + "}>it's</A>);",
+		},
+		{
+			"template and expression over several lines",
+			"const s = " + tick + "first\n${render(<A>\n  it's\n</A>)}\nlast" + tick + ";",
+		},
+		{
+			"escaped backticks around an interpolation",
+			tick + "\\" + tick + "${a}\\" + tick + tick + ";",
+		},
+		{
+			"escaped brace after a dollar",
+			tick + "$\\{a}" + tick + ";",
+		},
+		{
+			"lone dollar in a template",
+			tick + "$" + tick + ";",
+		},
+		{
+			"element behind void",
+			"render(<Panel>{void <Badge>Don't hide</Badge>}</Panel>);",
+		},
+		{
+			"comment in type parameters",
+			"type Factory = <T /* value type */>(value: T) => T; render(<A>it's</A>);",
+		},
+		{
+			"regex the lexer cannot recognize in a template",
+			"const s = " + tick + "${f(() => { if (x) /[)]/.exec(y) })}" + tick + ";",
+		},
+		{
+			"regex the lexer cannot recognize in a template behind a spread",
+			"const s = " + tick + "${[.../[)]/.exec(s)]}" + tick + ";",
+		},
+		{
+			"regex the lexer cannot recognize behind a spread",
+			"const m = [.../[)]/.exec(s)];",
+		},
+		{
+			"property name spelled like a keyword",
+			"const t = obj.void<limit; render(<A>it's</A>);",
+		},
+		{
+			"default property",
+			"const t = opts.default<limit; render(<A>it's</A>);",
+		},
+		{
+			"comment after extends",
+			"type F = <T extends/* note */string>(x: T) => x; render(<A>it's</A>);",
+		},
+		{
+			"line separator and a comment before the closing angle",
+			"type F = <T // note\u2028>(x: T) => T; render(<A>it's</A>);",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			src := "it('first', () => {\n" + tc.body + "\n  expect(1).toBe(1);\n});\n" +
-				"it('second', () => {\n  expect(2).toBe(2);\n});\n"
-			units := locateSourceAs(t, "case.test.tsx", src)
-			if len(units) != 2 {
-				t.Fatalf("got %d tests, want 2: %+v", len(units), units)
-			}
-			for i, unit := range units {
-				if len(unit.Assertions) != 1 {
-					t.Errorf("test %d (%q) has %d assertions, want 1", i, unit.Name, len(unit.Assertions))
-				}
-			}
-			secondLine := 1 + strings.Count(src[:strings.Index(src, "it('second'")], "\n")
-			if units[1].StartLine != secondLine {
-				t.Errorf("second test starts on line %d, want %d", units[1].StartLine, secondLine)
-			}
+			wantTwoTests(t, "case.test.tsx", withSecondTest(tc.body))
 		})
 	}
 }
 
+// TestTemplatesInPlainTSKeepsEveryTest keeps one template row in a file without
+// JSX: there is no element to hold the brace depth, so `${...}` must count on
+// its own.
+func TestTemplatesInPlainTSKeepsEveryTest(t *testing.T) {
+	body := "const s = " + tick + "a ${b} it's ${" + tick + "inner ${c}" + tick + "}" + tick + ";"
+	wantTwoTests(t, "case.test.ts", withSecondTest(body))
+}
+
+// withSecondTest puts a body inside a first test and appends a second test, so
+// a truncated scan loses it.
+func withSecondTest(body string) string {
+	return "it('first', () => {\n" + body + "\n  expect(1).toBe(1);\n});\n" +
+		"it('second', () => {\n  expect(2).toBe(2);\n});\n"
+}
+
+// wantTwoTests proves the scan is neither truncated nor shifted: the source
+// holds two tests with one assertion each, and the second one starts on the
+// line its offset names.
+func wantTwoTests(t *testing.T, name, src string) {
+	t.Helper()
+	units := locateSourceAs(t, name, src)
+	if len(units) != 2 {
+		t.Fatalf("got %d tests, want 2: %+v", len(units), units)
+	}
+	for i, unit := range units {
+		if len(unit.Assertions) != 1 {
+			t.Errorf("test %d (%q) has %d assertions, want 1", i, unit.Name, len(unit.Assertions))
+		}
+	}
+	secondLine := 1 + strings.Count(src[:strings.Index(src, "it('second'")], "\n")
+	if units[1].StartLine != secondLine {
+		t.Errorf("second test starts on line %d, want %d", units[1].StartLine, secondLine)
+	}
+}
+
 // TestJSXSourceFailsWhenUnterminated pins the fail-closed behaviour: a truncated
-// tag, string or comment is a scan error, never a shorter test list.
+// tag, string, template or type-argument list is a scan error, never a shorter
+// test list.
 func TestJSXSourceFailsWhenUnterminated(t *testing.T) {
 	cases := []struct{ name, src string }{
 		{"tag without an end", "render(<A"},
 		{"attribute string without an end", `render(<A title="x)`},
 		{"comment in a tag without an end", "render(<A b={1} /* note)"},
 		{"attribute expression without an end", "render(<A b={"},
+		{"template without an end", "const s = " + tick + "abc;"},
+		{"interpolation without an end", "const s = " + tick + "a${x"},
+		{"type arguments without an end", "render(<A< b={1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
