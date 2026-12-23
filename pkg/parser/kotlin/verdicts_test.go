@@ -764,28 +764,112 @@ func TestKotlinHeadersAndUnicode(t *testing.T) {
 }
 
 func TestKotlinMultilineExpressionBounds(t *testing.T) {
-	cases := []string{
-		"@Test fun a() = runTest(\n timeout = 10,\n) { assertEquals(1, x) }",
-		"@Test fun a() = foo\n .bar { assertEquals(1, x) }",
-		"@Test fun a() = foo\n ?: assertEquals(1, x)",
-		"fun a() = 1; @Test fun b() {}",
-		"class A { @Test fun a() = render() }",
+	cases := []struct {
+		name       string
+		source     string
+		wantNames  []string
+		wantChecks []int
+		wantRaw    []string
+	}{
+		{
+			name:       "parenthesized arguments before a trailing lambda",
+			source:     "@Test fun a() = runTest(\n timeout = 10,\n) { assertEquals(1, x) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "dot continues on the next line",
+			source:     "@Test fun a() = foo\n .bar { assertEquals(1, x) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "elvis continues on the next line",
+			source:     "@Test fun a() = foo\n ?: assertEquals(1, x)",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "semicolon ends the expression",
+			source:     "fun a() = 1; @Test fun b() {}",
+			wantNames:  []string{"b"},
+			wantChecks: []int{0},
+		},
+		{
+			name:       "class body closes the expression",
+			source:     "class A { @Test fun a() = render() }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{0},
+			wantRaw:    []string{"render()"},
+		},
+		{
+			name:       "chained calls after a scenario",
+			source:     "@Test fun a() = scenario(1)\n .given { it }\n .then { assertEquals(1, it) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "one-line try catch",
+			source:     "@Test fun b() = try { run() } catch (e: Exception) { assertEquals(\"x\", e.message) }",
+			wantNames:  []string{"b"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "shouldBe after a block",
+			source:     "@Test fun c() = runBlocking { load() } shouldBe 1",
+			wantNames:  []string{"c"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "catch continues on the next line",
+			source:     "@Test fun a() = try { run() }\ncatch (e: Exception) { assertEquals(1, 1) }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{1},
+		},
+		{
+			name:       "next test starts a new expression",
+			source:     "@Test fun a() = runTest { render() }\n@Test fun next() { assertEquals(1, 1) }",
+			wantNames:  []string{"a", "next"},
+			wantChecks: []int{0, 1},
+			wantRaw:    []string{"runTest { render() }"},
+		},
+		{
+			name:       "elsewhere is not else",
+			source:     "class A {\n @Test fun a() = runTest { render() }\n elsewhere()\n}",
+			wantNames:  []string{"a"},
+			wantChecks: []int{0},
+			wantRaw:    []string{"runTest { render() }"},
+		},
+		{
+			name:       "one-line class with a block body",
+			source:     "class A { @Test fun a() = runTest { render() } }",
+			wantNames:  []string{"a"},
+			wantChecks: []int{0},
+			wantRaw:    []string{"runTest { render() }"},
+		},
 	}
-	for i, source := range cases {
-		units := locate(t, source)
-		wantName := "a"
-		if i == 3 {
-			wantName = "b"
-		}
-		if len(units) != 1 || units[0].Name != wantName {
-			t.Fatalf("%q: units=%+v", source, units)
-		}
-		if i < 3 && len(units[0].Assertions) == 0 {
-			t.Errorf("%q: missing assertion in %+v", source, units[0])
-		}
-		if i == 4 && units[0].RawBody != "render()" {
-			t.Errorf("%q: RawBody=%q, want render()", source, units[0].RawBody)
-		}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units := locate(t, tc.source)
+			var names []string
+			for _, u := range units {
+				names = append(names, u.Name)
+			}
+			if strings.Join(names, ",") != strings.Join(tc.wantNames, ",") {
+				t.Fatalf("units=%+v", units)
+			}
+			for i, u := range units {
+				if tc.wantChecks[i] == 1 && len(u.Assertions) == 0 {
+					t.Errorf("unit %q: missing assertion in %+v", u.Name, u)
+				}
+				if tc.wantChecks[i] == 0 && len(u.Assertions) != 0 {
+					t.Errorf("unit %q: unexpected assertions %v", u.Name, u.Assertions)
+				}
+				if i < len(tc.wantRaw) && tc.wantRaw[i] != "" && u.RawBody != tc.wantRaw[i] {
+					t.Errorf("unit %q: RawBody=%q, want %q", u.Name, u.RawBody, tc.wantRaw[i])
+				}
+			}
+		})
 	}
 }
 

@@ -1181,9 +1181,11 @@ func kotlinFunctionBodyMarker(src string, start int) int {
 	return -1
 }
 
-// expressionBodyBounds returns the range of an expression body. Parenthesized
-// and bracketed expressions are skipped whole, a block ends the range, and a
-// newline ends it unless a continuation operator follows.
+// expressionBodyBounds returns the range of an expression body. Parenthesized,
+// bracketed, and braced expressions are skipped whole, so a trailing lambda
+// does not end the body. A line break ends it unless the next token is a
+// continuation operator or the words catch, finally, or else. A semicolon or a
+// closing bracket that closes nothing opened inside ends it too.
 func expressionBodyBounds(src string, eq int) (start, end int) {
 	n := len(src)
 	start = skipWhitespaceAndComments(src, eq+1)
@@ -1194,34 +1196,19 @@ func expressionBodyBounds(src string, eq int) (start, end int) {
 			continue
 		}
 		switch src[q] {
-		case '(':
-			if end := findMatchingParen(src, q); end >= 0 {
+		case '(', '[', '{':
+			if end := matchingDelimiter(src, q); end >= 0 {
 				q = end + 1
 				continue
-			}
-			return start, q
-		case '[':
-			if end := findMatchingBracket(src, q); end >= 0 {
-				q = end + 1
-				continue
-			}
-			return start, q
-		case '{':
-			if closeBrace := findMatchingBrace(src, q); closeBrace != -1 {
-				return start, closeBrace + 1
 			}
 			return start, q
 		case ';', ')', ']':
 			return start, q
 		case '}':
-			end := q
-			for end > start && (src[end-1] == ' ' || src[end-1] == '\t' || src[end-1] == '\r' || src[end-1] == '\n') {
-				end--
-			}
-			return start, end
+			return start, trimTrailingSpace(src, start, q)
 		case '\n':
 			next := skipWhitespaceAndComments(src, q+1)
-			if next < n && (src[next] == '.' || strings.HasPrefix(src[next:], "?.") || strings.HasPrefix(src[next:], "?:")) {
+			if next < n && continuesExpression(src, next) {
 				q = next
 				continue
 			}
@@ -1230,6 +1217,45 @@ func expressionBodyBounds(src string, eq int) (start, end int) {
 		q++
 	}
 	return start, n
+}
+
+// matchingDelimiter returns the index of the bracket that closes the one at
+// open, or -1 when it is unmatched.
+func matchingDelimiter(src string, open int) int {
+	switch src[open] {
+	case '(':
+		return findMatchingParen(src, open)
+	case '[':
+		return findMatchingBracket(src, open)
+	default:
+		return findMatchingBrace(src, open)
+	}
+}
+
+// trimTrailingSpace returns end with trailing white space removed, never
+// reaching back below start.
+func trimTrailingSpace(src string, start, end int) int {
+	for end > start && (src[end-1] == ' ' || src[end-1] == '\t' || src[end-1] == '\r' || src[end-1] == '\n') {
+		end--
+	}
+	return end
+}
+
+// continuesExpression reports whether the token at i continues an expression
+// across a line break: a member access, an elvis operator, or a block suffix.
+func continuesExpression(src string, i int) bool {
+	if src[i] == '.' || strings.HasPrefix(src[i:], "?.") || strings.HasPrefix(src[i:], "?:") {
+		return true
+	}
+	if !isIdentStart(src[i]) {
+		return false
+	}
+	_, name, _ := readIdent(src, i)
+	switch name {
+	case "catch", "finally", "else":
+		return true
+	}
+	return false
 }
 
 // extractAssertions scans a Kotlin test body and returns matching assertions.
