@@ -18,6 +18,8 @@ var neverOwnNames = map[string]bool{
 	"xit": true, "xtest": true, "xspecify": true, "bench": true, "step": true,
 	"before": true, "after": true, "beforeEach": true, "afterEach": true,
 	"beforeAll": true, "afterAll": true,
+	// Vitest's wrappers around the test body itself.
+	"aroundEach": true, "aroundAll": true,
 }
 
 // opensGroup reports whether a call of the name opens a group, where tests
