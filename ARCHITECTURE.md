@@ -169,7 +169,7 @@ type ScanReport = {
   };
   scope: {
     requested_paths: string[];
-    effective_mode: "full"; // diff is not implemented
+    effective_mode: "full" | "diff";
     files: string[];        // sorted unique analyzed files (cwd-relative slash paths)
     excluded: { path: string; reason: "default_directory" | "generated" | "non_test" }[];
     unsupported: string[];  // explicit unsupported target file paths
@@ -197,7 +197,7 @@ type ScanReport = {
 
 1. **Completeness vs. Policy Decoupling**: `analysis.status` records execution completeness (`complete`, `incomplete`, `not_applicable`, `error`). `policy.status` records compliance based solely on retained findings (`no_blocker`, `blocker_found`).
 2. **Empty Arrays**: Fields `files`, `excluded`, `unsupported`, `findings`, and `diagnostics` are serialized as `[]`, never `null`.
-3. **Full Scope & Diff Rejection**: Scans operate with `effective_mode: "full"`. Supplying `--diff` or `-d` is unsupported and rejected with exit code 2 (`invalid_usage`).
+3. **Scan Mode**: `effective_mode` is `full`, or `diff` with `--diff`. Supplying `--all` and `--diff` together is rejected with exit code 2 (`invalid_usage`).
 4. **Unapplied Configuration**: `scope.config_applied` is explicitly `false`; repository configuration files are not parsed or applied.
 5. **Stable Diagnostic Codes**: `invalid_usage`, `target_unreadable`, `traversal_failed`, `read_failed`, `parse_failed`, `unsupported_input`, `empty_scope`, `output_failed`.
 6. **Flag Compatibility Constraints**:
@@ -209,7 +209,7 @@ type ScanReport = {
 
 | Precedence | Condition | `analysis.status` / `reason` | Exit Code | Findings Handling |
 |---|---|---|---|---|
-| 1 (Highest) | Invalid CLI usage / unsupported `--diff` / output write failure | `error / invalid_usage` or `output_failure` | `2` | Retain any collected findings |
+| 1 (Highest) | Invalid CLI usage (for example `--all` with `--diff`) / output write failure | `error / invalid_usage` or `output_failure` | `2` | Retain any collected findings |
 | 2 | Traversal / file read / parser failure | `incomplete / input_failure` | `2` | Retain all collected findings |
 | 3 | Explicit unsupported file target | `incomplete / unsupported_scope` | `2` | Retain all collected findings |
 | 4 | Zero test declarations found; no errors; `--allow-empty` absent | `incomplete / empty_scope` | `2` | Retain findings; cannot pass |
@@ -323,7 +323,7 @@ absences below are deliberate, reviewed misses rather than guarantees.
   `require(...)` is not credited; Swift `@Test`-attributed functions may take parameters, XCTest
   `func test…(params)` methods are not tests.
 
-### 9. Dual Scan Modes & Anti-Slop Rule Inventory (v0.2.0)
+### 9. Dual Scan Modes & Anti-Slop Rule Inventory
 
 - **Dual Modes**: `testguard` supports full target audits (`--all`, default) and change-bounded git diff audits (`--diff`). In `--diff` mode, candidate files are resolved via `git diff --name-only <base>`, filtered to supported test file extensions and bounded within explicit target directories. Naming a skipped directory such as `testdata` scans it in both modes.
 - **33 Active Rules Inventory**:

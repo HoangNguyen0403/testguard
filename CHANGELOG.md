@@ -8,10 +8,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
+### Breaking Changes
+- **`GUARD-UNIV-ZERO` verdicts**: An empty test gets a Blocker when the body has no statements and the file shows that a runner executes it. Tests with statements but no recognized check now receive an Advisory note, not a Blocker. `--fail-on-warning` does not count these notes. If you relied on exit 1 for unasserted tests, filter JSON findings by `.evidence.verdict == "no_check_found"` and enforce that result separately. An empty body also gets only a note where nothing shows that a runner executes the test: a Go suite method whose suite no test function of the file passes to `suite.Run`, and a Swift method whose class is not clearly a test case.
+
 ### Added
 - Add the `evidence` object to `GUARD-UNIV-ZERO` findings with `empty_test` or `no_check_found` and `unfollowed_calls`.
+
+### Changed
+- **More tests are found**: Tests whose header is not in its simplest form were never analysed, so no rule saw them. They are now. An existing scan can therefore report more tests and new findings.
+  - Dart: titles made of several strings or of an expression, named arguments before the callback, callbacks passed by name or wrapped in a call, and `blocTest` with nested type arguments.
+  - TypeScript/JavaScript: type arguments as in `it.each<Case>(...)(...)`, Vitest's `it.for(...)`, Jest's `it.failing(...)`, and a test directly followed by a block without a semicolon.
+  - Kotlin: tests below a class or a function without a body, such as `data class User(val name: String)`, Kotest tests with `.config(...)`, and names with letters outside ASCII.
+  - Swift: names with letters outside ASCII.
+- **Skipped tests**: `GUARD-UNIV-ZERO` no longer reports a test that the file marks as skipped, including when its group, class or suite is skipped. `GUARD-UNIV-SKIP` still does not report `describe.fixme`, `context.skip`, a `skip` option or `@Suite(.disabled())`. Nothing reports then that they are skipped; other rules still check their bodies.
+- **Swift discovery**: Without `@Test`, a `test…` method counts only if XCTest could run it: an instance method without parameters and return value, in a class with a parent or in an extension. Where that is not certain, an empty method gets a note, not a Blocker. Swift tests are no longer dropped because `.disabled` stands somewhere else in their arguments or has a condition.
+- **Ignore placement**: An ignore line above the annotations of a Kotlin or Swift test now works; before, it had to go between the annotations and the function.
+- **Skipped directories**: `testdata/` is skipped by default; naming it scans it in full and diff modes.
+- **Diff scope**: `--diff` now scans a directory skipped by default when you name it, as a full scan does. For example: `testguard --diff vendor/x`. When `--diff` looks for changed files, it skips symlinks, as a full scan already did. A symlink that you name directly is still followed.
+- **Terminal notes**: Notes now have their own section, grouped by their calls. They no longer appear under Key findings or Top rule violations.
+- **False-positive hardening**:
+  - Kotlin expression bodies that span several lines, such as `= runTest(` with its arguments below, are read to their end. Their checks were not seen before.
+  - `GUARD-UNIV-01` no longer reports TypeScript tests with different tables or conditions (`it.each`, `it.for`, `it.skipIf`) as duplicates, nor Dart tests that differ in `variant`, `skip`, `testOn` or `onPlatform`.
+  - Tests in different groups are told apart in more cases: Dart groups whose title is an expression or several strings, Kotlin classes after a property with a block, and `describe.skipIf(...)`.
+  - TypeScript names may contain letters outside ASCII, so a same-file helper such as `prüfe()` is recognized.
+  - Kotlin annotations are read across comments: `@Disabled // reason` switches a test off, and a comment between `@Test` and the function no longer hides the test.
+  - Kotlin and Swift: a text over several lines (`"""`) no longer hides the brackets behind it, so a disabled class, suite or test with such a text is recognized as disabled.
+  - Dart: a comment before `skip:` no longer hides the argument.
+
+### Fixed
+- `blocTest` with a record type, such as `blocTest<CartBloc, (int, String)>(...)`, and some damaged Dart files no longer end the whole scan with a crash.
+- `go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.2.0` reports its own version. With v0.1.8 it still reported `0.1.7`.
+
+### Limitations
+- Findings are static lexical/AST heuristics. A finding is not proof that a test is broken, and the absence of a finding is not proof that a test is effective. TestGuard does not execute tests, does not measure mutation scores, and makes no runtime mutation-effectiveness claim.
+- Assertion-helper resolution is one-hop and same-file only; helpers imported from another module are credited through naming and argument conventions at best.
+- The TypeScript, Kotlin, Swift and Dart adapters are lexical scanners, not full language parsers. They mask comments, raw/triple-quoted strings and nested interpolation before discovery. Unbalanced delimiters or an unterminated string/template/comment are reported as `parse_failed` by the TypeScript, Kotlin and Swift adapters; the Dart adapter reports only an unmatched test callback brace and lets an unterminated literal or block comment degrade to a smaller discovery set. Kotlin/Swift validate comments, literals and `()[]{}` only — angle-bracket generics are not balanced and a Swift bare regex literal is read as code. A construct outside the documented lexical model is not guaranteed to be understood.
+- Precision-first recall gaps are documented in `ARCHITECTURE.md` §8: assertion helpers resolve one hop and are block-scoped unless credited by naming convention, a locally shadowed `expect` is not credited, assertions inside nested functions are credited lexically with no execution-reachability guarantee, Playwright `test.fail('title', fn)` declarations are not discovered and implicit waits such as `page.waitForURL` are not credited as assertions, `GUARD-UNIV-ZERO` never fires on `blocTest`, Dart seed/mock echo only models `.having`/`Right`/`Left` shapes, `GUARD-KT-01` requires a property read rather than a direct stub call, and `GUARD-GO-01` does not recognise `go.uber.org/mock/gomock`.
+- `GUARD-KT-02` cannot see a dispatcher configured in a base class in another file. `GUARD-GO-UNCHECKED-WANT` fails closed when the row type is declared in another file of the package. Cross-file resolution is out of scope for static per-file analysis.
+- Assertions inside nested functions are credited lexically with no execution-reachability guarantee. A genuinely unreferenced nested function containing assertions, including a typed-return or generic recursive-only helper, can hide a hollow test; TestGuard does not claim to catch that shape.
+- Scan cost grows quadratically with the number of tests in a single file. Measured on the reviewer machine: 5,000 tests ≈ 0.8 s, 10,000 ≈ 2.7 s, 20,000 ≈ 13 s. Realistic suites are far below this; no linear-scaling claim is made.
+- The corpus is a set of small synthetic fixtures that pin exact expected findings, severities, relative paths and lines. It measures regressions against those contracts; it does not establish real-world precision on production repositories.
+
+## [0.1.8] - 2026-11-26
+
+### Added
 - Add copyable TestGuard gates for GitHub Actions, GitLab CI, Azure Pipelines, and shell runners. A reusable GitHub workflow centralizes the pinned install and report upload; the CLI exit code remains the scan verdict.
+
+### Changed
+- **False-positive hardening**:
+  - Dart tests can also call assertion-style methods directly on a `*Robot` constructor receiver, such as `StatusRobot(tester).expectReady()`. Action calls and method tearoffs on that receiver do not count as assertions.
+
+## [0.1.7] - 2026-11-26
+
+### Added
 - **Public GitHub Diagnostic Benchmark**: Added top-star open-source repositories for each supported language (Go, Dart, TypeScript, JavaScript, Kotlin, Swift) with pinned commits, before/after scans, adjudicated finding labels, and explicit precision, recall, scope and adoption limits in `docs/benchmarks/github-corpus.md`. Empty or incomplete scans are reported as not applicable, never as clean.
+
+### Changed
+- Bump the CLI's default build version to `0.1.7`; release builds continue to take their version from the release tag.
+- **False-positive hardening**:
+  - Go expected-error branches no longer trigger `GUARD-GO-SWALLOWED-ERR` when an adjacent fatal guard checks the same error against an independent test input. JavaScript/TypeScript nonempty `assert.ok(value.includes("…"))` checks are not existence-only. Swift unlabeled file-scope `test*` functions are not treated as XCTest methods.
+  - Go `GUARD-GO-EXISTENCE-ONLY` credits any use of the result bound by `ast.Object` identity (field, index, range, return, operand, boolean branch, call argument) except existence assertions, nil comparisons and bare `_ = res` discards; a same-named variable in another scope is never credited. `GUARD-GO-03` keeps a row `name`/`title` field as a distinguishing input when the loop passes it to the system under test.
+  - Kotlin `fail<T>()` counts as a failure assertion (including function-type, `*` and `in`/`out` arguments) with a bounded scan that rejects comparison chains; multi-dollar string literals (`$$"…"`) are lexed with their interpolation threshold; same-file expression-bodied asserting helpers are credited.
+  - TypeScript self-mock analysis distinguishes deferred concise-arrow callbacks from direct mock execution (type annotations, immediate invocation, multiline and ASI boundaries); regex literals inside template interpolations lex correctly; typed local assertion helpers are recognized.
+  - Test-file discovery accepts `*-test.<script>` files under a `__tests__` directory in full, explicit-path and `--diff` scopes; generic hyphen names elsewhere remain excluded.
+  - Swift Testing closure-form `#expect { … } throws:` and `#require { … }` count as assertions, and the skip scan is linear (a three-file Swift compiler sample dropped from 33.8 s to 0.04 s).
+  - Dart Robot-pattern tests now resolve `*Robot` receivers and local helper-class methods that assert, so `robot.verifyX()` / `robot.expectX()` count as assertions.
+  - `GUARD-UNIV-IDENTITY-FIXTURE` no longer treats Flutter `Offset(...)` geometry or pagination `offset: 0` next to `pageSize`/`limit` as calculation identity fixtures.
+  - `GUARD-UNIV-01` no longer double-reports a `blocTest` already flagged by `GUARD-DART-BLOC-DUPLICATE`.
+  - `GUARD-UNIV-02` requires a 4-line body with at least 8 meaningful tokens, so concise validator/regex tests are not flagged.
+
+## [0.1.6] - 2026-11-18
+
+### Added
 - **Dual Scan Modes (`--all` vs `--diff`)**: Added `--diff` (`-d`) flag to audit only git modified and untracked candidate test files against `--base <ref>` (with default clean-repo fallback), properly scoped to explicit target directories with excluded directory filtering. `--diff` and `--all` are mutually exclusive.
 - **Dart Arrow-Body Test Discovery**: Added discovery for single-expression arrow callback tests (`test('name', () => ...)` and `testWidgets('name', (tester) => ...)`), complete with multiline argument parsing and generic bracket balancing (`verify<Future<...>>`).
 - **4 New Anti-Slop Rules**:
@@ -30,38 +100,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Corpus Parity Gate**: the corpus test now fails when a rule is emitted that the catalog does not document, when an emitted severity differs from the documented severity, when a catalog rule has no true positive, when a catalog rule claims a language with no true-positive fixture, when an expected finding does not match on rule ID, severity, case-relative path and line, or when an ordinary case is not a complete analysis of at least one test. A skipped-only scope is asserted separately as `incomplete/empty_scope` with exit 2 so it cannot be mistaken for a clean pass.
 
 ### Changed
-- **More tests are found**: Tests whose header is not in its simplest form were never analysed, so no rule saw them. They are now. An existing scan can therefore report more tests and new findings.
-  - Dart: titles made of several strings or of an expression, named arguments before the callback, callbacks passed by name or wrapped in a call, and `blocTest` with nested type arguments.
-  - TypeScript/JavaScript: type arguments as in `it.each<Case>(...)(...)`, Vitest's `it.for(...)`, Jest's `it.failing(...)`, and a test directly followed by a block without a semicolon.
-  - Kotlin: tests below a class or a function without a body, such as `data class User(val name: String)`, Kotest tests with `.config(...)`, and names with letters outside ASCII.
-  - Swift: names with letters outside ASCII.
-- **`GUARD-UNIV-ZERO` verdicts**: An empty test gets a Blocker when the body has no statements and the file shows that a runner executes it. Tests with statements but no recognized check now receive an Advisory note, not a Blocker. `--fail-on-warning` does not count these notes. If you relied on exit 1 for unasserted tests, filter JSON findings by `.evidence.verdict == "no_check_found"` and enforce that result separately. An empty body also gets only a note where nothing shows that a runner executes the test: a Go suite method whose suite no test function of the file passes to `suite.Run`, and a Swift method whose class is not clearly a test case.
-- **Skipped tests**: `GUARD-UNIV-ZERO` no longer reports a test that the file marks as skipped, including when its group, class or suite is skipped. `GUARD-UNIV-SKIP` still does not report `describe.fixme`, `context.skip`, a `skip` option or `@Suite(.disabled())`. Nothing reports then that they are skipped; other rules still check their bodies.
-- **Swift discovery**: Without `@Test`, a `test…` method counts only if XCTest could run it: an instance method without parameters and return value, in a class with a parent or in an extension. Where that is not certain, an empty method gets a note, not a Blocker. Swift tests are no longer dropped because `.disabled` stands somewhere else in their arguments or has a condition.
-- **Ignore placement**: An ignore line above the annotations of a Kotlin or Swift test now works; before, it had to go between the annotations and the function.
-- **Skipped directories**: `testdata/` is skipped by default; naming it scans it in full and diff modes.
-- **Diff scope**: `--diff` now scans a directory skipped by default when you name it, as a full scan does. For example: `testguard --diff vendor/x`. When `--diff` looks for changed files, it skips symlinks, as a full scan already did. A symlink that you name directly is still followed.
-- **Terminal notes**: Notes now have their own section, grouped by their calls. They no longer appear under Key findings or Top rule violations.
-- Bump the CLI's default build version to `0.1.7`; release builds continue to take their version from the release tag.
-- **False-positive hardening**:
-  - Kotlin expression bodies that span several lines, such as `= runTest(` with its arguments below, are read to their end. Their checks were not seen before.
-  - `GUARD-UNIV-01` no longer reports TypeScript tests with different tables or conditions (`it.each`, `it.for`, `it.skipIf`) as duplicates, nor Dart tests that differ in `variant`, `skip`, `testOn` or `onPlatform`.
-  - Tests in different groups are told apart in more cases: Dart groups whose title is an expression or several strings, Kotlin classes after a property with a block, and `describe.skipIf(...)`.
-  - Go expected-error branches no longer trigger `GUARD-GO-SWALLOWED-ERR` when an adjacent fatal guard checks the same error against an independent test input. JavaScript/TypeScript nonempty `assert.ok(value.includes("…"))` checks are not existence-only. Swift unlabeled file-scope `test*` functions are not treated as XCTest methods.
-  - TypeScript names may contain letters outside ASCII, so a same-file helper such as `prüfe()` is recognized.
-  - Kotlin annotations are read across comments: `@Disabled // reason` switches a test off, and a comment between `@Test` and the function no longer hides the test.
-  - Kotlin and Swift: a text over several lines (`"""`) no longer hides the brackets behind it, so a disabled class, suite or test with such a text is recognized as disabled.
-  - Dart: a comment before `skip:` no longer hides the argument.
-  - Go `GUARD-GO-EXISTENCE-ONLY` credits any use of the result bound by `ast.Object` identity (field, index, range, return, operand, boolean branch, call argument) except existence assertions, nil comparisons and bare `_ = res` discards; a same-named variable in another scope is never credited. `GUARD-GO-03` keeps a row `name`/`title` field as a distinguishing input when the loop passes it to the system under test.
-  - Kotlin `fail<T>()` counts as a failure assertion (including function-type, `*` and `in`/`out` arguments) with a bounded scan that rejects comparison chains; multi-dollar string literals (`$$"…"`) are lexed with their interpolation threshold; same-file expression-bodied asserting helpers are credited.
-  - TypeScript self-mock analysis distinguishes deferred concise-arrow callbacks from direct mock execution (type annotations, immediate invocation, multiline and ASI boundaries); regex literals inside template interpolations lex correctly; typed local assertion helpers are recognized.
-  - Test-file discovery accepts `*-test.<script>` files under a `__tests__` directory in full, explicit-path and `--diff` scopes; generic hyphen names elsewhere remain excluded.
-  - Swift Testing closure-form `#expect { … } throws:` and `#require { … }` count as assertions, and the skip scan is linear (a three-file Swift compiler sample dropped from 33.8 s to 0.04 s).
-  - Dart Robot-pattern tests now resolve `*Robot` receivers and local helper-class methods that assert, so `robot.verifyX()` / `robot.expectX()` count as assertions.
-  - Dart tests can also call assertion-style methods directly on a `*Robot` constructor receiver, such as `StatusRobot(tester).expectReady()`. Action calls and method tearoffs on that receiver do not count as assertions.
-  - `GUARD-UNIV-IDENTITY-FIXTURE` no longer treats Flutter `Offset(...)` geometry or pagination `offset: 0` next to `pageSize`/`limit` as calculation identity fixtures.
-  - `GUARD-UNIV-01` no longer double-reports a `blocTest` already flagged by `GUARD-DART-BLOC-DUPLICATE`.
-  - `GUARD-UNIV-02` requires a 4-line body with at least 8 meaningful tokens, so concise validator/regex tests are not flagged.
 - **Severity Changes (behaviour change)**:
   - `GUARD-UNIV-01` Duplicate Test Body: `Advisory` → `Warning`; scope-partitioned (tests in different groups are never clones) and the 2–3 literal-variant "Similar test structure" advisory is no longer emitted.
   - `GUARD-GO-01` Domain Test Mock Usage: `Blocker` → `Advisory`; the message is a convention note, not a purity violation.
@@ -86,27 +124,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Kotlin raw strings whose content ends in a quote (`"""ends with quote""""`, `"""\d+\s"(\w+)"""".toRegex()`) scan as valid literals instead of failing with `parse_failed`; a genuinely unterminated raw string still fails closed.
 - **Documentation**: `README.md`, `QUICKSTART.md`, `ARCHITECTURE.md`, and `testguard rules` now describe the rules the engine can actually emit, their real severities, the per-language adapter packages, and the required positive/negative corpus fixtures for a new rule.
 
-### Fixed
-- `blocTest` with a record type, such as `blocTest<CartBloc, (int, String)>(...)`, and some damaged Dart files no longer end the whole scan with a crash.
-
 ### Removed
 - **Removed Findings (behaviour change)**:
   - `GUARD-REACT-01` Shallow Mock Text Echo: removed from the catalog; it had no detector and was never emitted.
   - "Similar test structure" 2–3 variant Advisory from the clone detector (superseded by exact-body `GUARD-UNIV-01` and ≥4-variant `GUARD-UNIV-02`).
 - **Dead Code**: the generic regex parser in `pkg/engine/engine.go` (`parseGenericTestUnits`, the TS/Kotlin/Swift test regexes, the generic assertion regex, and the TS asserting-helper collector) is deleted now that real adapters own parsing.
-- **Misleading Help**: the `testguard --diff` example is gone from CLI help; the flag is still rejected at run time.
-
-### Limitations
-- Findings are static lexical/AST heuristics. A finding is not proof that a test is broken, and the absence of a finding is not proof that a test is effective. TestGuard does not execute tests, does not measure mutation scores, and makes no runtime mutation-effectiveness claim.
-- Assertion-helper resolution is one-hop and same-file only; helpers imported from another module are credited through naming and argument conventions at best.
-- The TypeScript, Kotlin, Swift and Dart adapters are lexical scanners, not full language parsers. They mask comments, raw/triple-quoted strings and nested interpolation before discovery. Unbalanced delimiters or an unterminated string/template/comment are reported as `parse_failed` by the TypeScript, Kotlin and Swift adapters; the Dart adapter reports only an unmatched test callback brace and lets an unterminated literal or block comment degrade to a smaller discovery set. Kotlin/Swift validate comments, literals and `()[]{}` only — angle-bracket generics are not balanced and a Swift bare regex literal is read as code. A construct outside the documented lexical model is not guaranteed to be understood.
-- Precision-first recall gaps are documented in `ARCHITECTURE.md` §8: assertion helpers resolve one hop and are block-scoped unless credited by naming convention, a locally shadowed `expect` is not credited, assertions inside nested functions are credited lexically with no execution-reachability guarantee, Playwright `test.fail('title', fn)` declarations are not discovered and implicit waits such as `page.waitForURL` are not credited as assertions, `GUARD-UNIV-ZERO` never fires on `blocTest`, Dart seed/mock echo only models `.having`/`Right`/`Left` shapes, `GUARD-KT-01` requires a property read rather than a direct stub call, and `GUARD-GO-01` does not recognise `go.uber.org/mock/gomock`.
-- `GUARD-KT-02` cannot see a dispatcher configured in a base class in another file. `GUARD-GO-UNCHECKED-WANT` fails closed when the row type is declared in another file of the package. Cross-file resolution is out of scope for static per-file analysis.
-- Assertions inside nested functions are credited lexically with no execution-reachability guarantee. A genuinely unreferenced nested function containing assertions, including a typed-return or generic recursive-only helper, can hide a hollow test; TestGuard does not claim to catch that shape.
-- Scan cost grows quadratically with the number of tests in a single file. Measured on the reviewer machine: 5,000 tests ≈ 0.8 s, 10,000 ≈ 2.7 s, 20,000 ≈ 13 s. Realistic suites are far below this; no linear-scaling claim is made.
-- The corpus is a set of small synthetic fixtures that pin exact expected findings, severities, relative paths and lines. It measures regressions against those contracts; it does not establish real-world precision on production repositories.
 
 ---
+
 ## [0.1.5] - 2026-10-28
 
 ### Removed
