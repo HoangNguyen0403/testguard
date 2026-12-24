@@ -22,7 +22,7 @@ irm https://raw.githubusercontent.com/HoangNguyen0403/testguard/main/install.ps1
 
 ### Go Install (pinned to the current release):
 ```bash
-go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.0
+go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.1
 ```
 
 ---
@@ -83,7 +83,7 @@ When run with `--json` or `-f json`, TestGuard outputs a versioned JSON envelope
   "schema_version": 1,
   "tool": {
     "name": "testguard",
-    "version": "0.3.0",
+    "version": "0.3.1",
     "commit": null,
     "built_at": null
   },
@@ -140,7 +140,7 @@ Read `unfollowed_calls` as the calls to inspect first, not as a complete list of
 - **Documented Recall Gaps**: Constructs the engine deliberately does not report (cross-file helpers, hollow tests hidden behind unreferenced nested-function assertions, BLoC shapes outside the modelled subset, adapter lexical boundaries) are listed in `ARCHITECTURE.md` §8. Absence of a finding is not proof that a test is effective.
 - **No Production Assurance Claims**: TestGuard provides local-untrusted linting and anti-pattern detection; it does not certify production reliability or complete fault coverage.
 - **Observation-First Adoption**: Teams should deploy TestGuard in CI under observation-only (non-blocking) mode. Activating blocking gates requires human owner review and calibrated baseline results. Rollback ownership is explicit: disable the blocking gate while retaining reporting artifacts; never convert missing evidence into success.
-- **Published Contract Boundary**: `schema_version: 1`, the exit codes, `--allow-empty` and `--diff` are published since v0.1.6. v0.2.0 changed which `GUARD-UNIV-ZERO` findings are Blockers and lead to exit 1, and added the `evidence` field; see the [changelog](CHANGELOG.md). Verify the installed binary's `--version` before depending on a specific envelope field; this documentation describes v0.3.0.
+- **Published Contract Boundary**: `schema_version: 1`, the exit codes, `--allow-empty` and `--diff` are published since v0.1.6. v0.2.0 changed which `GUARD-UNIV-ZERO` findings are Blockers and lead to exit 1, and added the `evidence` field; see the [changelog](CHANGELOG.md). Verify the installed binary's `--version` before depending on a specific envelope field; this documentation describes v0.3.1.
 
 ---
 
@@ -195,7 +195,7 @@ jobs:
         with:
           go-version: "1.22.x"
           cache: false
-      - name: Install TestGuard v0.3.0
+      - name: Install TestGuard v0.3.1
         shell: bash
         env:
           GOBIN: ${{ runner.temp }}/testguard-bin
@@ -205,7 +205,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$GOBIN" "$GOMODCACHE" "$GOCACHE"
-          go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.0
+          go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.1
       - name: Run TestGuard
         id: scan
         shell: bash
@@ -238,7 +238,7 @@ jobs:
     uses: HoangNguyen0403/testguard/.github/workflows/testguard.yml@<40-character-merged-commit-sha>
 ```
 
-The reusable workflow is part of the repository since v0.1.8. Replace the placeholder with the full immutable 40-character SHA of a commit that contains it, for example the commit of tag `v0.3.0`. Do not use `@main` or a mutable tag. It checks out the caller repository read-only, installs the pinned `v0.3.0` CLI through Go's module proxy and checksum database, scans all tests, uploads the raw report, and returns the scanner's own status. No secrets or write permissions are required.
+The reusable workflow is part of the repository since v0.1.8. Replace the placeholder with the full immutable 40-character SHA of a commit that contains it, for example the commit of tag `v0.3.1`. Do not use `@main` or a mutable tag. It checks out the caller repository read-only, installs the pinned `v0.3.1` CLI through Go's module proxy and checksum database, scans all tests, uploads the raw report, and returns the scanner's own status. No secrets or write permissions are required.
 
 ### GitLab CI
 
@@ -256,7 +256,7 @@ testguard:
       bin_dir="$(mktemp -d)"
       trap 'rm -rf "$bin_dir"' EXIT
       export GOBIN="$bin_dir"
-      go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.0
+      go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.1
       "$GOBIN/testguard" --all --json > testguard-report.json
   artifacts:
     when: always
@@ -290,7 +290,7 @@ steps:
       set -euo pipefail
       export GOBIN="$(Agent.TempDirectory)/testguard-bin"
       mkdir -p "$GOBIN" "$(Build.ArtifactStagingDirectory)"
-      go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.0
+      go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.1
       echo "##vso[task.setvariable variable=TestGuardScanStarted]true"
       "$GOBIN/testguard" --all --json > "$(Build.ArtifactStagingDirectory)/testguard-report.json"
     displayName: Run TestGuard
@@ -312,7 +312,7 @@ set -euo pipefail
 
 bin_dir="$(mktemp -d)"
 trap 'rm -rf "$bin_dir"' EXIT
-GOBIN="$bin_dir" go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.0
+GOBIN="$bin_dir" go install github.com/HoangNguyen0403/testguard/cmd/testguard@v0.3.1
 "$bin_dir/testguard" --all --json > testguard-report.json
 ```
 

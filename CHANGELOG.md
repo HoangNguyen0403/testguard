@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-24
+
 ### Changed
 - **The test files of plain Node projects are found**: TestGuard now also reads `test.js`, `test-*.js`, `*-test.js`, `*_test.js` and the files below `test/` or `tests/`, with every script extension, if they hold tests. That is so when a file loads a test runner (`node:test`, AVA, tap, tape, brittle, uvu, Mocha, QUnit, lab or Japa), or when it declares a test and the `package.json` names a runner that runs whole folders (Mocha, AVA, tap, lab, uvu, borp or `node --test`, and neither Jest nor Vitest). The new names do not count below `fixture/`, `fixtures/` or `__fixtures__/`. Many scans that ended with "no analyzable test declarations found" (exit 2) are now complete, and an existing scan can report more tests and new findings.
 - **tap**: `t.test('...', fn)` on the object the `tap` module exports is a test.
