@@ -63,3 +63,41 @@ func TestImportedNames(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadsModule(t *testing.T) {
+	modules := map[string]bool{"node:test": true, "mocha": true, "tape": true, "tap": true, "uvu": true}
+	cases := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{"import default", "import test from 'node:test'", true},
+		{"side-effect import", "import 'mocha'", true},
+		{"from and module on two lines", "import {\n  test,\n} from\n  'node:test'", true},
+		{"require names over several lines", "const {\n  test,\n} = require('node:test')", true},
+		{"a second require on the line", `var fs = require('fs'), test = require('tape')`, true},
+		{"await import", "const { test } = await import('node:test')", true},
+		{"behind a block comment", "/* x */ const test = require('node:test')", true},
+		{"after a string with an escaped quote", `const s = 'it\'s'; const test = require('tape')`, true},
+		{"after a regular expression with a quote", `const re = /'/; const test = require('tape')`, true},
+		{"import equals require", `import t = require("tap")`, true},
+		{"an unterminated template is unreadable", "const s = `abc", true},
+
+		{"a line comment", "// import test from 'node:test'", false},
+		{"a block comment with an unstarred line", "/*\nconst test = require('node:test')\n*/", false},
+		{"a string", `const code = "import test from 'node:test'"`, false},
+		{"a template over several lines", "const s = `\nrequire('tape')\n`", false},
+		{"require.resolve", "require.resolve('mocha')", false},
+		{"jest.mock", "jest.mock('tap')", false},
+		{"a module below another name", "import { equal } from 'uvu/assert'", false},
+		{"a name imported from a file", "import tap from './tap.js'", false},
+		{"a name passed to require", "require(mocha)", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := LoadsModule([]byte(tc.src), "x.ts", modules); got != tc.want {
+				t.Fatalf("LoadsModule(%q) = %v, want %v", tc.src, got, tc.want)
+			}
+		})
+	}
+}

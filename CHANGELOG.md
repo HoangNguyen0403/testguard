@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 ## [Unreleased]
 
+### Changed
+- **The test files of plain Node projects are found**: TestGuard now also reads `test.js`, `test-*.js`, `*-test.js`, `*_test.js` and the files below `test/` or `tests/`, with every script extension, if they hold tests. That is so when a file loads a test runner (`node:test`, AVA, tap, tape, brittle, uvu, Mocha, QUnit, lab or Japa), or when it declares a test and the `package.json` names a runner that runs whole folders (Mocha, AVA, tap, lab, uvu, borp or `node --test`, and neither Jest nor Vitest). The new names do not count below `fixture/`, `fixtures/` or `__fixtures__/`. Many scans that ended with "no analyzable test declarations found" (exit 2) are now complete, and an existing scan can report more tests and new findings.
+- **tap**: `t.test('...', fn)` on the object the `tap` module exports is a test.
+- The message "no analyzable test declarations found" now says which files TestGuard reads.
+
 ### Fixed
 - **Checks on the object a test receives are seen**: with Node's own runner, AVA, tap, tape and brittle, a test checks through its first parameter, as in `t.assert.equal(...)`, `t.is(...)` or `t.same(...)`. Such tests got the note "No check found", and the other rules overlooked their checks. Names taken out of the object (`({ is }) => ...`), `tspl(...)`, AVA macros and functions of the same file that a test gets by name count too. An existing scan can therefore lose many notes, and report new findings for these tests.
 - **Checks with type arguments are seen**: `expect(user).toEqual<User>(...)`, `expectTypeOf<A>().toEqualTypeOf<B>()`, `assert.deepEqual<unknown>(...)`. So are `expect.element(...)` of Vitest's browser mode, and functions taken from an assert module with `require` (`const { equal } = require('node:assert')`).

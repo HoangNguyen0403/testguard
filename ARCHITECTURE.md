@@ -266,10 +266,10 @@ absences below are deliberate, reviewed misses rather than guarantees.
   whose name matches `assert*`/`expect*`/`verify*` are credited file-wide, and imported helpers are credited
   only through those naming conventions, with one exception: every function a TypeScript/JavaScript file
   imports by name from an assert module counts as a check (`import { strictEqual } from 'node:assert'` or
-  `const { strictEqual } = require('node:assert')`). An assert module is one whose last path part is `assert`,
-  with or without a script extension or `/strict`, and `@effect/vitest/utils`. In a property test
-  (`test.prop([…])('…', (a, b) => …)`) the returned value is the check, because the runner fails the test when
-  the function returns `false`.
+  `const { strictEqual } = require('node:assert')`, the latter at the top level of the file or in the test itself).
+  An assert module is one whose last path part is `assert`, with or without a script extension or `/strict`, and
+  `@effect/vitest/utils`. In a property test (`test.prop([…])('…', (a, b) => …)`) the returned value is the check,
+  because the runner fails the test when the function returns `false`.
 - **Checks on the object a TypeScript/JavaScript test receives count.** With Node's own runner, AVA, tap, tape
   and brittle, a test checks through its first parameter: `test('…', (t) => { t.is(a, b) })`. A name stands for
   that object when a test of the file takes it as its first parameter. Tests from a table (`.each`, `.for`) are
@@ -361,6 +361,19 @@ absences below are deliberate, reviewed misses rather than guarantees.
 - **`GUARD-GO-01` recognises `github.com/golang/mock/gomock`, `testify/mock` and generated `/mocks`
   packages.** It does not recognise the `go.uber.org/mock/gomock` re-module path, so a mock controller
   imported from that path is not reported even though the Go adapter can parse it.
+- **Test files of Node projects are recognised by their content.** Names such as `test/login.js` say nothing, and
+  `test/` directories also hold helpers and sample files, so such a file is read only when it loads a test runner,
+  or when it declares a test and the nearest `package.json` that names a runner names one that runs whole
+  directories (`testFileFinder` in `pkg/engine/test_files.go`). A `test/` directory counts only inside a project,
+  that is below a `package.json` or a `.git`; what stands above a `.git` does not count. Not found are files whose
+  names are set in a Jest or Vitest configuration (`testMatch`, `include`), Jasmine's `*_spec.ts`, and files that get
+  their test function from a module of their own in a project without such a runner. Below `fixture/`, `fixtures/` or
+  `__fixtures__/`, only names such as `login.test.js` are read, as everywhere. A sample file that loads a runner is
+  read like a test. A file below `test/` that cannot be read is left out unless its name says that it is a test.
+- **Tests on the object that `tap` exports are read like `test(…)`**: `const t = require('tap')` at the top level of
+  the file, then `t.test('…', fn)`. A call inside another test is a part of that test. In a helper outside of every
+  test, a call on a parameter with the same name counts as a test of its own. `t.only(…)`, `t.skip(…)`,
+  `QUnit.test(…)` and `Deno.test(…)` are not read.
 - **The Kotlin/Swift/Dart/TypeScript adapters are lexical scanners, not full language parsers.** Unbalanced
   delimiters or an unterminated string/template/comment are reported as an adapter error only where the
   adapter has an error path; otherwise they degrade to a smaller discovery set rather than a claim of a
