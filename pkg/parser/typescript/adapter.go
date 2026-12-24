@@ -633,14 +633,15 @@ func unquoteArg(src string, tok Token) string {
 // tokens, bracket matcher, assertion facts, own names, skipped groups and the
 // masked text the call lister reads.
 type fileContext struct {
-	src     string
-	path    string
-	tokens  []Token
-	matcher tokenMatcher
-	facts   fileAnalysis
-	own     ownNameSet
-	skipped []tokenRange
-	masked  maskedState
+	src      string
+	path     string
+	tokens   []Token
+	matcher  tokenMatcher
+	facts    fileAnalysis
+	own      ownNameSet
+	skipped  []tokenRange
+	masked   maskedState
+	fixtures bool // the tests come from a module that hands fixtures first
 }
 
 // maskedState holds the masked source the call lister reads, built once.
@@ -667,13 +668,14 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	matcher := newTokenMatcher(tokens)
 	imports := importedNames(tokens)
 	f := &fileContext{
-		src:     src,
-		path:    filePath,
-		tokens:  tokens,
-		matcher: matcher,
-		facts:   analyzeFile(src, matcher, imports),
+		src:      src,
+		path:     filePath,
+		tokens:   tokens,
+		matcher:  matcher,
+		fixtures: fixturesFile(imports),
 	}
 	calls := f.findTestCalls(imports)
+	f.facts = analyzeFile(src, matcher, imports, f.testObjectNames(calls))
 	f.skipped = f.skippedCallRanges()
 
 	var units []parser.TestUnit
@@ -722,16 +724,16 @@ func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit
 	return units, nil
 }
 
-// checksNamed lists the imported checks that the tokens in [start, end) name,
-// in order of first use.
-func (f *fileContext) checksNamed(start, end int) string {
-	if len(f.facts.importedChecks) == 0 {
+// namesOf lists the names the tokens in [start, end) hold from either set, in
+// order of first use.
+func (f *fileContext) namesOf(start, end int, first, second map[string]bool) string {
+	if len(first) == 0 && len(second) == 0 {
 		return ""
 	}
 	var names []string
 	seen := map[string]bool{}
 	for _, tok := range f.tokens[start:end] {
-		if f.facts.importedChecks[tok.Value] && !seen[tok.Value] {
+		if (first[tok.Value] || second[tok.Value]) && !seen[tok.Value] {
 			seen[tok.Value] = true
 			names = append(names, tok.Value)
 		}
@@ -774,14 +776,37 @@ func (f *fileContext) testUnit(call testCall, scopeStack []scopeEntry) parser.Te
 		scopes = append(scopes, s.title)
 	}
 
+	args := argumentsAfterTitle(tokens, matcher, call.openIdx, call.closeIdx, call.commaIdx)
+	var taken map[string]bool
+	if !call.table && !call.own && !f.fixtures {
+		// A table test receives its data first, and a file's own test or a
+		// fixture-taking test receives fixtures, so neither pattern is a set of
+		// checks.
+		taken = f.parameterCheckNames(args)
+	}
+	facts := f.facts
+	if len(taken) > 0 {
+		facts.taken = taken
+	}
+
 	// Find assertions in this test unit
-	classifiedAssertions := findAssertions(src, matcher, bodyStartOffset, bodyEndOffset, f.facts)
+	classifiedAssertions := findAssertions(src, matcher, bodyStartOffset, bodyEndOffset, facts)
 	var assertionStrings []string
 	for _, assertion := range classifiedAssertions {
 		assertionStrings = append(assertionStrings, assertion.Raw)
 	}
 
-	args := argumentsAfterTitle(tokens, matcher, call.openIdx, call.closeIdx, call.commaIdx)
+	if len(assertionStrings) == 0 {
+		// The check is the helper the test gets by name, so the argument
+		// standing in the callback's place names it.
+		if _, inline := functionArgument(tokens, args, matcher); !inline {
+			if arg, ok := callbackArgument(tokens, args); ok && arg.end == arg.start+1 {
+				if _, visible := helperScopeAt(f.facts.helpers, tokens[arg.start].Value, tokens[arg.start].Offset); visible {
+					assertionStrings = append(assertionStrings, tokens[arg.start].Value)
+				}
+			}
+		}
+	}
 	if call.property && len(assertionStrings) == 0 {
 		// A property test's check is the value its function returns, so the
 		// function itself is the check.
@@ -825,9 +850,13 @@ func (f *fileContext) testUnit(call testCall, scopeStack []scopeEntry) parser.Te
 		// Keep table inputs in metadata so clone detection distinguishes curried test cases.
 		meta["table"] = table.String()
 	}
-	if checks := f.checksNamed(call.commaIdx+1, call.closeIdx); checks != "" {
-		// The rules read only the body, so it carries the imports they need.
+	if checks := f.namesOf(call.commaIdx+1, call.closeIdx, f.facts.importedChecks, taken); checks != "" {
+		// The rules read only the body, so it carries the checks they need.
 		meta["imported_checks"] = checks
+	}
+	if objects := f.namesOf(call.commaIdx+1, call.closeIdx, f.facts.objects, nil); objects != "" {
+		// The rules read only the body, so it carries the object names too.
+		meta["test_objects"] = objects
 	}
 	if call.dynTitle {
 		// Original title-expression source, not an evaluated value.

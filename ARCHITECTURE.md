@@ -265,10 +265,23 @@ absences below are deliberate, reviewed misses rather than guarantees.
   Assertions inside nested functions are credited lexically regardless of references (see below). Helpers
   whose name matches `assert*`/`expect*`/`verify*` are credited file-wide, and imported helpers are credited
   only through those naming conventions, with one exception: every function a TypeScript/JavaScript file
-  imports by name from an assert module counts as a check (`import { strictEqual } from 'node:assert'`). An
-  assert module is one whose last path part is `assert`, with or without a script extension or `/strict`, and
-  `@effect/vitest/utils`. In a property test (`test.prop([…])('…', (a, b) => …)`) the returned value is the
-  check, because the runner fails the test when the function returns `false`.
+  imports by name from an assert module counts as a check (`import { strictEqual } from 'node:assert'` or
+  `const { strictEqual } = require('node:assert')`). An assert module is one whose last path part is `assert`,
+  with or without a script extension or `/strict`, and `@effect/vitest/utils`. In a property test
+  (`test.prop([…])('…', (a, b) => …)`) the returned value is the check, because the runner fails the test when
+  the function returns `false`.
+- **Checks on the object a TypeScript/JavaScript test receives count.** With Node's own runner, AVA, tap, tape
+  and brittle, a test checks through its first parameter: `test('…', (t) => { t.is(a, b) })`. A name stands for
+  that object when a test of the file takes it as its first parameter. Tests from a table (`.each`, `.for`) are
+  left out, because they receive data there. The same goes for a function handed to `t.test('…', fn)` or
+  `test.macro(…)`, for a function of the file that a test gets by name, and for `const p = tspl(t, …)`. The name
+  then counts in the whole file, so a helper such as `function check(t, x) { t.is(x, 1) }` is seen. On it count
+  `t.assert(…)`, every `t.assert.name(…)` except `register`, and a fixed list of names (`testObjectChecks`).
+  `t.pass()` counts only in a test that announces its number of checks with `t.plan(…)` or `tspl(…)`; otherwise it
+  only says that nothing was thrown. A plan of zero and a plan in a branch, loop or `try` block announce nothing.
+  Names taken out of the object count as well (`({ is }) => is(a, b)`), unless they are renamed or the tests come
+  from Playwright or Vitest, where the first parameter holds fixtures. A function that a test gets by name counts
+  when the file shows that it checks something; one from another file does not.
 - **TypeScript/JavaScript declarations are expression-tolerant, evaluation-free.** `it`/`test`/`fit`/
   `specify` declare a test when the title argument is a string/backtick literal, an identifier, a member
   expression (`c.name`), a call expression, a concatenation, or a template literal, and a function literal
@@ -325,9 +338,17 @@ absences below are deliberate, reviewed misses rather than guarantees.
   not reported. Dart literal operands are compared as plain literals; Kotlin/Swift member paths follow the
   same-operand comparison with no invocation, so `a.id` versus `b.id` is not a tautology.
 - **`GUARD-TS-CONDITIONAL-ASSERT` is lexical, not a control-flow analysis.** A branch is total when it
-  asserts or ends in a statement-level `throw`, `fail(`, `expect.fail(`, `assert.fail(` or
-  `expect.unreachable(`. A failure nested in an inner conditional, `try` body, call argument or function body
-  does not totalise the enclosing branch, so behaviourally equivalent shapes stay reported (a miss).
+  asserts or ends in a statement-level `throw`, `fail(`, `expect.fail(`, `assert.fail(`,
+  `expect.unreachable(`, `t.pass(`, `done(error)` or `reject(error)`. A failure nested in an inner conditional,
+  `try` body, call argument or function body does not totalise the enclosing branch, so behaviourally equivalent
+  shapes stay reported. A test that announces its number of checks (`expect.assertions(…)`, `t.plan(…)`) is not
+  reported, and neither is one whose checks only say that something failed (`if (err) t.fail(err)`) or one with a
+  check that the compiler makes (`expectTypeOf(x)…`, `expect(x).type…`).
+- **`GUARD-TS-STATIC-PINNING` needs a word that names its subject.** A check of `Object.keys(…)` or `typeof` is
+  reported only when the path, the group, the name of the test or the checked expression speaks of translations
+  (`i18n`, `l10n`, `locale`, `translation`, `intl`), and a check of `print(…)` only when the path or the printed
+  expression speaks of GraphQL (`query`, `mutation`, `fragment`, `document` and the like). A test that pins
+  translation files without such a word is missed.
 - **Dart BLoC rules model the common shapes only.**
   `GUARD-UNIV-ZERO` never fires on `blocTest` units (a `blocTest` without `expect`, `verify` or `errors` is
   not reported). `GUARD-DART-SEED-ECHO` models `.having(...)` fields; a scalar seed (`seed: () => 4` with

@@ -2079,3 +2079,200 @@ func TestImportedChecksInRules(t *testing.T) {
 		}
 	})
 }
+
+// locateUnit returns the single test of a source, with the parser facts the
+// rules read from its unit.
+func locateUnit(t *testing.T, src string) parser.TestUnit {
+	t.Helper()
+	units, err := ts.NewAdapter().LocateTests([]byte(src), "case.test.ts")
+	if err != nil {
+		t.Fatalf("LocateTests: %v", err)
+	}
+	if len(units) != 1 {
+		t.Fatalf("got %d tests, want 1\nsource:\n%s", len(units), src)
+	}
+	return units[0]
+}
+
+// ruleCount runs one rule over the single test of a parsed source.
+func ruleCount(t *testing.T, src string, evaluate func(parser.TestUnit) []models.Violation) int {
+	t.Helper()
+	return len(evaluate(locateUnit(t, src)))
+}
+
+// TestCatchOnlyAnnouncedPlan checks that a plan on the test object silences the
+// catch-only rule, and that a test whose checks only report failures is left
+// alone.
+func TestCatchOnlyAnnouncedPlan(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"plan", "it('t', (t) => {\n  t.plan(1)\n  try { await f() } catch (e) { t.is(e.message, 'x') }\n})", 0},
+		{"plan of zero", "it('t', (t) => {\n  t.plan(0)\n  try { await f() } catch (e) { t.is(e.message, 'x') }\n})", 1},
+		{"plan of zero inside try", "it('t', (t) => {\n  try { f(); t.plan(0) } catch (e) { t.is(e.message, 'x') }\n})", 1},
+		{"no plan", "it('t', (t) => {\n  try { await f() } catch (e) { t.is(e.message, 'x') }\n})", 1},
+		{"fail", "it('t', (t) => {\n  try { await f() } catch (e) { t.fail(e) }\n})", 0},
+		{"error", "it('t', (t) => {\n  try { await f() } catch (e) { t.error(e) }\n})", 0},
+		{"ifError", "it('t', (t) => {\n  try { await f() } catch (e) { t.ifError(e) }\n})", 0},
+		{"ifErr", "it('t', (t) => {\n  try { await f() } catch (e) { t.ifErr(e) }\n})", 0},
+		{"one real check", "it('t', (t) => {\n  try { await f() } catch (e) { t.fail(e); t.is(e.message, 'x') }\n})", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCount(t, tc.src, typescript.NewCatchOnlyRule().Evaluate); got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// TestConditionalAssertAnnouncedPlan checks the same silence for the
+// conditional-assert rule.
+func TestConditionalAssertAnnouncedPlan(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"plan", "it('t', (t) => {\n  t.plan(1)\n  if (r) { t.is(a, b) }\n})", 0},
+		{"no plan", "it('t', (t) => {\n  if (r) { t.is(a, b) }\n})", 1},
+		{"only failures", "it('t', (t) => {\n  if (r) { t.fail('bad') }\n})", 0},
+		{"a plan inside a branch", "it('t', (t) => {\n  if (on) { t.plan(1); t.is(a, b) }\n})", 1},
+		{"a plan of zero checks", "it('t', (t) => {\n  t.plan(0)\n  if (r) { t.is(a, b) }\n})", 1},
+		{"a tspl call inside a branch", "it('t', (t) => {\n  if (on) { const p = tspl(t, { plan: 1 }); p.is(a, b) }\n})", 1},
+		{"a plan in a typed function body", "it('t', function (t: Test): Promise<void> {\n  t.plan(1)\n  if (r) { t.is(a, b) }\n})", 0},
+		{"a plan behind an if header", "it('t', (t) => {\n  if (p) t.plan(1)\n  if (q) { t.is(a, b) }\n})", 1},
+		{"a plan behind an else", "it('t', (t) => {\n  if (q) { t.is(a, b) } else t.plan(1)\n})", 1},
+		{"a plan in a bare block", "it('t', (t) => {\n  if (on) { { t.plan(1) } t.equal(f(), 1) }\n})", 1},
+		{"a plan in a case block", "it('t', (t) => {\n  switch (x) { case 1: { t.plan(1); t.is(a, b) } }\n})", 1},
+		{"a tspl plan of zero", "it('t', (t) => {\n  const p = tspl(t, { plan: 0 })\n  if (r) { p.is(a, b) }\n})", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCount(t, tc.src, typescript.NewConditionalAssertRule().Evaluate); got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// TestConditionalAssertTypeChecks checks that a check the compiler makes is no
+// conditional assertion, and that a plan in a sub-test's own body is a plan.
+func TestConditionalAssertTypeChecks(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"tstyche in a branch", "it('t', () => {\n  if (node.type === 'heading') { expect(node.children).type.toBe<A[]>() }\n})", 0},
+		{"expectTypeOf in a branch", "it('t', () => {\n  if (on) { expectTypeOf(x).toEqualTypeOf<Foo>() }\n})", 0},
+		{"a subject holding type members", "it('t', () => {\n  if (x) { expect(node.type.name).toBe('a') }\n})", 1},
+		{"a type check silences the whole test", "it('t', () => {\n  expectTypeOf(x).toEqualTypeOf<Foo>()\n  if (on) { expect(x).toBe(1) }\n})", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCount(t, tc.src, typescript.NewConditionalAssertRule().Evaluate); got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// TestConditionalAssertSubTestPlan checks that a plan written in a sub-test's
+// body silences the rule for that sub-test.
+func TestConditionalAssertSubTestPlan(t *testing.T) {
+	src := "it('t', (t) => { t.test('s', (st) => { st.plan(1); if (on) { st.is(a, b) } }) })"
+	units, err := ts.NewAdapter().LocateTests([]byte(src), "case.test.ts")
+	if err != nil {
+		t.Fatalf("LocateTests: %v", err)
+	}
+	var got int
+	for _, unit := range units {
+		got += len(typescript.NewConditionalAssertRule().Evaluate(unit))
+	}
+	if got != 0 {
+		t.Fatalf("got %d findings, want 0 over %d tests\nsource:\n%s", got, len(units), src)
+	}
+}
+
+// TestConditionalAssertBranchClosed checks that a branch which passes, or fails
+// through done/reject, completes the condition.
+func TestConditionalAssertBranchClosed(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"pass closes the else", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { t.pass() }\n})", 0},
+		{"no else", "it('t', (t) => {\n  if (r) { t.is(a, b) }\n})", 1},
+		{"done with an error", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { done(err) }\n})", 0},
+		{"done without an argument", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { done() }\n})", 1},
+		{"done of null", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { done(null) }\n})", 1},
+		{"done of undefined", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { done(undefined) }\n})", 1},
+		{"done of null with more arguments", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { done(null, 'x') }\n})", 1},
+		{"reject with an error", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { reject(err) }\n})", 0},
+		{"plain pass closes nothing", "it('t', (t) => {\n  if (r) { t.is(a, b) } else { pass() }\n})", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCount(t, tc.src, typescript.NewConditionalAssertRule().Evaluate); got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// TestSnapshotOnlyObjectMatchers checks that a snapshot taken through the test
+// object counts, while uvu's assert.snapshot stays a text comparison.
+func TestSnapshotOnlyObjectMatchers(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"snapshot", "it('t', (t) => { t.snapshot(a, b) })", 1},
+		{"matchSnapshot", "it('t', (t) => { t.matchSnapshot(a) })", 1},
+		{"resolveMatchSnapshot", "it('t', (t) => { t.resolveMatchSnapshot(a) })", 1},
+		{"fileSnapshot", "it('t', (t) => { t.fileSnapshot(a) })", 1},
+		{"a value check", "it('t', (t) => { t.equal(a, b) })", 0},
+		{"uvu assert.snapshot", "test('t', () => { assert.snapshot(a, b) })", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCount(t, tc.src, typescript.NewSnapshotOnlyRule().Evaluate); got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// TestExistenceOnlyComparisons checks that a comparison as the whole first
+// argument is a value check, not mere existence.
+func TestExistenceOnlyComparisons(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"truthy", "it('t', (t) => { t.truthy(a) })", 1},
+		{"ok with a comparison", "it('t', (t) => { t.ok(a === b) })", 0},
+		{"ok with a member comparison", "it('t', (t) => { t.ok(x.length > 0) })", 0},
+		{"ok with instanceof", "it('t', (t) => { t.ok(e instanceof Error) })", 0},
+		{"ok with type arguments", "it('t', (t) => { t.ok(get<User>(x)) })", 1},
+		{"ok with a comparison in a short circuit", "it('t', (t) => { t.ok(a || b === 1) })", 1},
+		{"ok with a comparison behind and", "it('t', (t) => { t.ok(a && b > 0) })", 1},
+		{"ok with a comparison in a ternary", "it('t', (t) => { t.ok(a ? b === 1 : c) })", 1},
+		{"toBeTruthy with a comparison", "it('t', () => { expect(a === b).toBeTruthy() })", 0},
+		{"toBeTruthy alone", "it('t', () => { expect(a).toBeTruthy() })", 1},
+		{"toBeDefined alone", "it('t', () => { expect(a).toBeDefined() })", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ruleCount(t, tc.src, typescript.NewExistenceOnlyRule().Evaluate); got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/HoangNguyen0403/testguard/pkg/models"
 	"github.com/HoangNguyen0403/testguard/pkg/parser"
+	ts "github.com/HoangNguyen0403/testguard/pkg/parser/typescript"
 	"github.com/HoangNguyen0403/testguard/pkg/rules/typescript"
 )
 
@@ -102,6 +103,154 @@ expect(screen.getByRole("table")).toBeInTheDocument();
 				if len(violations) != 0 {
 					t.Fatalf("expected 0 violations, got %d: %+v", len(violations), violations)
 				}
+			}
+		})
+	}
+}
+
+// TestStaticPinningTranslationAndGraphql checks that static pinning applies to
+// translations and GraphQL only, through the words the file, the group, the
+// test or the checked expression holds.
+func TestStaticPinningTranslationAndGraphql(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		src  string
+		want int
+	}{
+		{
+			"translation path",
+			"src/locales/i18n.test.ts",
+			"it('keeps the shape', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })",
+			1,
+		},
+		{
+			"translation name",
+			"src/format.test.ts",
+			"it('keeps the locale keys', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })",
+			1,
+		},
+		{
+			"translation subject",
+			"src/format.test.ts",
+			"it('checks the table', () => { expect(Object.keys(localeKeys).length).toBe(3) })",
+			1,
+		},
+		{
+			"no translation word",
+			"src/format.test.ts",
+			"it('checks the table', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })",
+			0,
+		},
+		{
+			"translation word only in the expected value",
+			"src/format.test.ts",
+			"it('checks the table', () => { expect(Object.keys(keys).length).toEqual(localeCount) })",
+			0,
+		},
+		{
+			"word of a translation only in the expected value",
+			"src/format.test.ts",
+			"it('checks the table', (t) => { t.assert.deepEqual(Object.keys(options), ['locale']) })",
+			0,
+		},
+		{
+			"word of a translation only in the expected value of assert",
+			"src/format.test.ts",
+			"it('checks the table', () => { assert.deepEqual(Object.keys(options), ['locale']) })",
+			0,
+		},
+		{
+			"word in the checked value only",
+			"src/format.test.ts",
+			"test('x', t => { t.is(locale, Object.keys(options).length) })",
+			0,
+		},
+		{
+			"word of a translation in the checked expression",
+			"src/format.test.ts",
+			"it('checks the table', (t) => { t.assert.deepEqual(Object.keys(translations), ['title']) })",
+			1,
+		},
+		{
+			"object keys in a GraphQL file",
+			"src/graphql/orders.test.ts",
+			"it('keeps the shape', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })",
+			0,
+		},
+		{
+			"print without a GraphQL argument",
+			"src/schema.test.ts",
+			"it('keeps the shape', () => { const s = print(ast); expect(s).toContain('id') })",
+			0,
+		},
+		{
+			"print with a GraphQL argument",
+			"src/schema.test.ts",
+			"it('keeps the shape', () => { const s = print(GET_USERS_QUERY); expect(s).toContain('id') })",
+			1,
+		},
+		{
+			"print over several lines",
+			"src/schema.test.ts",
+			"it('keeps the shape', () => {\n  const s = print(\n    GET_USERS_QUERY,\n  );\n  expect(s).toContain('id')\n})",
+			1,
+		},
+		{
+			"loc body needs no GraphQL word",
+			"src/schema.test.ts",
+			"it('keeps the shape', () => { expect(USER_QUERY.loc.source.body).toMatch(/id/) })",
+			1,
+		},
+		{
+			"print in a translation file without a GraphQL word",
+			"src/locales/i18n.test.ts",
+			"it('keeps the shape', () => { const s = print(ast); expect(s).toContain('id') })",
+			0,
+		},
+		{
+			"print directly in the check without a GraphQL word",
+			"src/print.test.ts",
+			"it('keeps the shape', () => { expect(print('<Panel />')).toBe('<Panel />') })",
+			0,
+		},
+		{
+			"print in the check behind a GraphQL path",
+			"src/queries/user.test.ts",
+			"it('keeps the shape', () => { expect(print(ast)).toContain('id') })",
+			1,
+		},
+		{
+			"translation path l10n",
+			"src/l10n/en.test.ts",
+			"it('keeps the shape', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })",
+			1,
+		},
+		{
+			"translation group",
+			"src/format.test.ts",
+			"describe('intl', () => {\n  it('keeps the shape', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })\n})",
+			1,
+		},
+		{
+			"intl inside a word is no translation",
+			"src/format.test.ts",
+			"it('printLine keeps keys', () => { Object.keys(en).forEach(k => { expect(typeof en[k]).toBe('string') }) })",
+			0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			units, err := ts.NewAdapter().LocateTests([]byte(tc.src), tc.path)
+			if err != nil {
+				t.Fatalf("LocateTests: %v", err)
+			}
+			if len(units) != 1 {
+				t.Fatalf("got %d tests, want 1", len(units))
+			}
+			got := len(typescript.NewStaticPinningRule().Evaluate(units[0]))
+			if got != tc.want {
+				t.Fatalf("got %d findings, want %d\nsource:\n%s", got, tc.want, tc.src)
 			}
 		})
 	}
