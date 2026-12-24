@@ -26,6 +26,8 @@ func TestTestObjectChecks(t *testing.T) {
 		{"runIf is no table", "it.runIf(true)('t', (t) => { t.is(a, b) })", 1},
 		{"if is no table", "it.if(true)('t', (t) => { t.is(a, b) })", 1},
 		{"sub-test parameter", "it('t', (t) => { t.test('sub', (st) => { st.is(a, b) }) })", 1},
+		{"tap test object", "const t = require('tap')\nt.test('x', async (t) => { t.equal(a, 1) })", 1},
+		{"tap test object under another name", "const t = require('tap')\nt.test('x', async (st) => { st.equal(a, 1) })", 1},
 		{"sub-test on another object", "it('t', (t) => { x.t.test('s', (st) => { st.is(a, b) }); st.is(c, d) })", 0},
 		{"function passed by name", "function macro(t, n) { t.is(n, 1) }\nit('t', macro, 1)", 1},
 		{"arrow passed by name", "const macro = (t, n) => { t.is(n, 1) }\nit('t', macro, 1)", 1},

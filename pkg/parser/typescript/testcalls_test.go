@@ -312,6 +312,78 @@ func TestFindTestCalls(t *testing.T) {
 	}
 }
 
+// TestFindTapObjectTests checks the tests declared on the object the tap
+// module exports, one row per rule about that object.
+func TestFindTapObjectTests(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want []wantUnit
+	}{
+		// the object of tap
+		{"default import", "import t from 'tap';\nt.test('a', () => {});",
+			[]wantUnit{{name: "a", empty: true}}},
+		{"namespace import", "import * as t from 'tap';\nt.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"exported t", "import { t } from 'tap';\nt.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"exported t under another name", "import { t as tt } from 'tap';\ntt.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"require default", "const t = require('tap');\nt.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"require exported t", "const { t } = require('tap');\nt.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"libtap", "import t from 'libtap';\nt.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"another module", "import t from 'tap-other';\nt.test('a', () => {});", nil},
+		{"another export", "import { skip as t } from 'tap';\nt.test('a', () => {});", nil},
+
+		// the call
+		{"function literal", "const t = require('tap');\nt.test('a', async function () { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"function given by name", "const t = require('tap');\nfunction shared() { run(); }\nt.test('a', shared);",
+			[]wantUnit{{name: "a"}}},
+		{"optional chaining", "const t = require('tap');\nt?.test('a', () => { run(); });",
+			[]wantUnit{{name: "a"}}},
+		{"title from a variable without a function literal", "const t = require('tap');\nt.test(title, 1);", nil},
+		{"title from a variable with a function literal", "const t = require('tap');\nt.test(title, async (t) => { t.equal(a, 1); });",
+			[]wantUnit{{name: "title"}}},
+		{"callback from a call", "const t = require('tap');\nt.test('a', check(1));",
+			[]wantUnit{{name: "a"}}},
+		{"no callback", "const t = require('tap');\nt.test('a');", nil},
+		{"behind a dot", "const t = require('tap');\nfoo.t.test('a', () => {});", nil},
+		{"another member", "const t = require('tap');\nt.notTest('a', () => {});", nil},
+
+		// inside another test
+		{"inside another tap test", "const t = require('tap');\nt.test('outer', (t) => { t.test('inner', () => { run(); }); });",
+			[]wantUnit{{name: "outer"}}},
+		{"inside a known test", "const t = require('tap');\nit('outer', () => { t.test('inner', () => {}); });",
+			[]wantUnit{{name: "outer"}}},
+		{"inside an own test", "import t from 'tap';\nimport { pgTest } from './db';\npgTest('outer', () => { t.test('inner', () => {}); });",
+			[]wantUnit{{name: "outer"}}},
+		{"inside a group's test", "const t = require('tap');\ndescribe('g', () => { it('outer', () => { t.test('inner', () => {}); }); });",
+			[]wantUnit{{name: "outer", scope: "g"}}},
+		{"holding a known test keeps both", "const t = require('tap');\nt.test('outer', () => { it('inner', () => { run(); }); });",
+			[]wantUnit{{name: "outer"}, {name: "inner"}}},
+		{"directly in a group", "const t = require('tap');\ndescribe('g', () => { t.test('a', () => { run(); }); });",
+			[]wantUnit{{name: "a", scope: "g"}}},
+
+		// empty tests
+		{"empty body", "const t = require('tap');\nt.test('a', (t) => {});",
+			[]wantUnit{{name: "a", empty: true}}},
+		{"empty in a skipped group", "const t = require('tap');\ndescribe.skip('off', () => { t.test('a', () => {}); });",
+			[]wantUnit{{name: "a", scope: "off", empty: true, never: true}}},
+
+		// a parameter alone
+		{"a function parameter", "function run(t) { t.test('a', shared); }\nfunction shared() { run(); }", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkUnits(t, tc.src, tc.want)
+		})
+	}
+}
+
 // TestFindTestCallsTable checks the clone-detector key: an own name or an
 // extra word puts the source text from the name up to the title call in
 // Meta["table"]; every other call keeps the operand text it had before.

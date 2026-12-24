@@ -83,7 +83,78 @@ func (f *fileContext) findTestCalls(imports []importedName) []testCall {
 		accepted[i].droppable = false
 	}
 	accepted = acceptCalls(append(accepted, f.ownNameCalls()...))
-	return accepted
+	return mergeTapCalls(accepted, f.tapObjectCalls(imports))
+}
+
+// mergeTapCalls adds the tap calls that stand outside every accepted test: a
+// tap test inside another test is a part of it, while a test inside a tap test
+// stays a test of its own. A tap test is never a group.
+func mergeTapCalls(accepted, tapCalls []testCall) []testCall {
+	if len(tapCalls) == 0 {
+		return accepted
+	}
+	merged := accepted
+	j, lastEnd := 0, -1
+	for _, call := range tapCalls {
+		for j < len(accepted) && accepted[j].nameIdx < call.nameIdx {
+			if accepted[j].closeIdx > lastEnd {
+				lastEnd = accepted[j].closeIdx
+			}
+			j++
+		}
+		if call.nameIdx < lastEnd {
+			continue
+		}
+		merged = append(merged, call)
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return merged[i].nameIdx < merged[j].nameIdx })
+	return merged
+}
+
+// tapObjectNames lists the local names the file binds to the tap module: its
+// default export, a namespace, or the exported t, under any local name.
+func tapObjectNames(imports []importedName) map[string]bool {
+	objects := map[string]bool{}
+	for _, imp := range imports {
+		if imp.module != "tap" && imp.module != "libtap" {
+			continue
+		}
+		switch imp.name {
+		case "default", "*", "t":
+			objects[imp.local] = true
+		}
+	}
+	return objects
+}
+
+// tapObjectCalls lists the calls <object>.test(...) of a name bound to tap, in
+// source order. A test inside such a call is a part of it, so the body is
+// skipped.
+func (f *fileContext) tapObjectCalls(imports []importedName) []testCall {
+	objects := tapObjectNames(imports)
+	if len(objects) == 0 {
+		return nil
+	}
+	tokens := f.tokens
+	var calls []testCall
+	for i := 0; i+2 < len(tokens); i++ {
+		if tokens[i].Type != TokenIdent || !objects[tokens[i].Value] {
+			continue
+		}
+		if i > 0 && (tokens[i-1].Value == "." || tokens[i-1].Value == "?.") {
+			continue
+		}
+		if (tokens[i+1].Value != "." && tokens[i+1].Value != "?.") || tokens[i+2].Value != "test" {
+			continue
+		}
+		call, ok := parseTestCall(tokens, i+2, false, f.matcher)
+		if !ok {
+			continue
+		}
+		calls = append(calls, call)
+		i = call.closeIdx
+	}
+	return calls
 }
 
 // acceptCalls keeps the calls that are tests in one pass over the calls in
