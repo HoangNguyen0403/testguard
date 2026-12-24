@@ -650,14 +650,24 @@ type maskedState struct {
 	ready bool
 }
 
-// LocateTests extracts test units from TypeScript and JavaScript source code.
-func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit, error) {
-	src := string(source)
+// tokenizeFile reads a file into tokens, with JSX enabled by its extension,
+// and fails on the first structural fault.
+func tokenizeFile(src, filePath string) ([]Token, error) {
 	ext := strings.ToLower(filepath.Ext(filePath))
 	enableJSX := ext == ".tsx" || ext == ".jsx" || ext == ".js"
 	lexer := NewLexerWithJSX(src, enableJSX)
 	tokens := lexer.Tokenize()
 	if err := lexer.scanError(); err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+// LocateTests extracts test units from TypeScript and JavaScript source code.
+func (a *Adapter) LocateTests(source []byte, filePath string) ([]parser.TestUnit, error) {
+	src := string(source)
+	tokens, err := tokenizeFile(src, filePath)
+	if err != nil {
 		return nil, err
 	}
 

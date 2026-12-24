@@ -1,5 +1,33 @@
 package typescript
 
+// LoadsModule reports whether source loads one of modules. The tokens decide,
+// so a comment, a string or a template is no evidence. A file that cannot be
+// read counts, so that the scan reports it.
+func LoadsModule(source []byte, filePath string, modules map[string]bool) bool {
+	tokens, err := tokenizeFile(string(source), filePath)
+	if err != nil {
+		return true
+	}
+	for i, tok := range tokens {
+		if tok.Type == TokenString && i > 0 && loadsFrom(tokens, i-1) && modules[unquoteArg("", tok)] {
+			return true
+		}
+	}
+	return false
+}
+
+// loadsFrom reports whether the token at i stands in front of a module name:
+// a from keyword, an import keyword, or the parenthesis of require or import.
+func loadsFrom(tokens []Token, i int) bool {
+	switch tokens[i].Value {
+	case "from", "import":
+		return true
+	case "(":
+		return i > 0 && (tokens[i-1].Value == "require" || tokens[i-1].Value == "import")
+	}
+	return false
+}
+
 // importedName is one binding an import declaration introduces: the module it
 // comes from, the name the module exports, and the local name the file uses.
 // A default import has name "default"; a namespace import has name "*".

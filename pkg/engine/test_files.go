@@ -7,13 +7,27 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/HoangNguyen0403/testguard/pkg/parser/typescript"
 )
 
+// testRunnerModules are the modules that load a runner inside a test file.
+var testRunnerModules = map[string]bool{
+	"node:test": true, "ava": true, "tap": true, "libtap": true, "tape": true,
+	"brittle": true, "uvu": true, "mocha": true, "qunit": true,
+	"@hapi/lab": true, "@japa/runner": true,
+}
+
 var (
-	// loadsRunner finds a module that starts the runner. 'test', 'uvu/assert'
-	// and 'tape-promise/tape' do not start one, and the closing quote keeps a
-	// prefix such as 'uvu' from matching them.
-	loadsRunner = regexp.MustCompile(`(?:\bfrom\b|\brequire\b|\bimport\b)[ \t]*\(?[ \t]*['"](?:node:test|ava|tap|tape|brittle|uvu|mocha|qunit|@hapi/lab|@japa/runner)['"]`)
+	// quotedRunnerModules holds each module in single and double quotes: the
+	// cheap look before the tokens are read.
+	quotedRunnerModules = func() [][]byte {
+		var quoted [][]byte
+		for module := range testRunnerModules {
+			quoted = append(quoted, []byte("'"+module+"'"), []byte(`"`+module+`"`))
+		}
+		return quoted
+	}()
 
 	// declaresTest finds a test declaration: it starts a line behind spaces
 	// and tabs, the title follows in a quote, and the title may start on the
@@ -24,7 +38,7 @@ var (
 	// name or an option (./node_modules/.bin/mocha, test/mocha.js,
 	// --driver-package meteortesting:mocha), or node with --test in the same
 	// command; --test-reporter=spec is another option.
-	scriptRunner = regexp.MustCompile(`\b(?:mocha|ava|tap|borp)\b|\bnode\b[^&|;]*\s--test(?:\s|$)`)
+	scriptRunner = regexp.MustCompile(`\b(?:mocha|ava|tap|borp)\b|\bnode\b[^&|;]*\s--test(?:\s|[&|;]|$)`)
 )
 
 // testFileFinder decides for one scan which files hold tests. Node's own
@@ -89,14 +103,14 @@ func (f *testFileFinder) isTestFile(path string) bool {
 	}
 	content, err := os.ReadFile(f.absolute(path))
 	if err != nil {
-		// The name and place decide, so a candidate that cannot be read is
-		// still a test file; the scan reports read_failed for it.
+		// Only a name that says test keeps an unreadable file a test one; a
+		// file whose place alone says so is left out, as it was before.
+		return byName
+	}
+	if facts.runner == runnerWholeFolders && declaresTest.Match(content) {
 		return true
 	}
-	if loadsRunner.Match(content) {
-		return true
-	}
-	return facts.runner == runnerWholeFolders && declaresTest.Match(content)
+	return namesRunner(content) && typescript.LoadsModule(content, path, testRunnerModules)
 }
 
 // absolute makes a path absolute against the working directory read at
@@ -120,7 +134,18 @@ func hasTestDirText(path, cwd string) bool {
 
 func pathNamesTestDir(path string) bool {
 	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
-		if part == "test" || part == "tests" {
+		if strings.EqualFold(part, "test") || strings.EqualFold(part, "tests") {
+			return true
+		}
+	}
+	return false
+}
+
+// namesRunner reports whether the content holds a module name in quotes. It is
+// the cheap look that keeps the tokens unread for most files.
+func namesRunner(content []byte) bool {
+	for _, quoted := range quotedRunnerModules {
+		if bytes.Contains(content, quoted) {
 			return true
 		}
 	}
@@ -184,7 +209,9 @@ func (f *testFileFinder) factsFor(dir string) directoryFacts {
 	// above it, so a checkout in ~/test/shop is not inside its own test
 	// directory.
 	if parent.inProject {
-		switch filepath.Base(dir) {
+		// Directory names are compared without regard to case: a file system
+		// that does not distinguish them decides Test/a.js like test/a.js.
+		switch strings.ToLower(filepath.Base(dir)) {
 		case "test", "tests":
 			facts.underTestDir = true
 		case "fixture", "fixtures", "__fixtures__":

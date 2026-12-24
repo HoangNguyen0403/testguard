@@ -28,7 +28,7 @@ import (
 // emptyScopeMessage tells the reader what the scan reads. It names the test
 // names and places, so a Node project that only has test.js or files below
 // test/ is not left guessing why nothing was analyzed.
-const emptyScopeMessage = "no analyzable test declarations found. TestGuard goes by the file name: *_test.go, *_test.dart, *Test(s).kt, *Test(s).swift, and *.test, *.spec, *.cy or *.e2e with a script extension. In a project with a package.json it also reads test.js, test-*.js, *-test.js, *_test.js and the files below test/, if they load a test runner or declare a test."
+const emptyScopeMessage = "no analyzable test declarations found. TestGuard goes by the file name: *_test.go, *_test.dart, *Test(s).kt, *Test(s).swift, and *.test, *.spec, *.cy or *.e2e with a script extension. In Node projects it also reads test.js, test-*.js, *-test.js, *_test.js and the files below test/, if they load a test runner or declare a test."
 
 // ProgressFunc receives phase lifecycle events, item counters, and target file paths.
 type ProgressFunc func(phase string, current, total int, currentFile string)

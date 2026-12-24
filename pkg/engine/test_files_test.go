@@ -19,7 +19,7 @@ import (
 
 // The message promises what the scan reads, so a Node project that only has
 // test.js or files below test/ is not left guessing why nothing was analyzed.
-const wantEmptyScopeMessage = "no analyzable test declarations found. TestGuard goes by the file name: *_test.go, *_test.dart, *Test(s).kt, *Test(s).swift, and *.test, *.spec, *.cy or *.e2e with a script extension. In a project with a package.json it also reads test.js, test-*.js, *-test.js, *_test.js and the files below test/, if they load a test runner or declare a test."
+const wantEmptyScopeMessage = "no analyzable test declarations found. TestGuard goes by the file name: *_test.go, *_test.dart, *Test(s).kt, *Test(s).swift, and *.test, *.spec, *.cy or *.e2e with a script extension. In Node projects it also reads test.js, test-*.js, *-test.js, *_test.js and the files below test/, if they load a test runner or declare a test."
 
 type projectFile struct {
 	path    string
@@ -176,13 +176,14 @@ func TestNodeTestFilesChosenByFullScan(t *testing.T) {
 				{"test/uvu.js", "import { test } from 'uvu';\n"},
 				{"test/mocha.js", "import { describe } from 'mocha';\n"},
 				{"test/qunit.js", "import { QUnit } from 'qunit';\n"},
+				{"test/libtap.js", "import test from 'libtap';\n"},
 				{"test/lab.js", "import * as Lab from '@hapi/lab';\n"},
 				{"test/japa.js", "import { test } from '@japa/runner';\n"},
 			},
 			want: []string{
 				"test/ava.js", "test/brittle.js", "test/japa.js", "test/lab.js",
-				"test/mocha.js", "test/node.js", "test/qunit.js", "test/tap.js",
-				"test/tape.js", "test/uvu.js",
+				"test/libtap.js", "test/mocha.js", "test/node.js", "test/qunit.js",
+				"test/tap.js", "test/tape.js", "test/uvu.js",
 			},
 		},
 		{
@@ -196,9 +197,44 @@ func TestNodeTestFilesChosenByFullScan(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "a comment or a string is no evidence",
+			files: []projectFile{
+				{"package.json", noRunner},
+				{"test/comment.js", "// import test from 'node:test'\nconst helper = 1;\n"},
+				{"test/doc.js", "/*\nconst test = require('node:test')\n*/\nconst helper = 1;\n"},
+				{"test/string.js", "const code = \"import test from 'node:test'\";\n"},
+			},
+			want: nil,
+		},
+		{
+			name: "loads a runner",
+			files: []projectFile{
+				{"package.json", noRunner},
+				{"test/node.js", "import test from 'node:test';\n"},
+				{"test/same-line.js", "var fs = require('fs'), test = require('tape')\n"},
+			},
+			want: []string{"test/node.js", "test/same-line.js"},
+		},
+		{
+			name: "the names of test directories compare without regard to case",
+			files: []projectFile{
+				{"package.json", noRunner},
+				{"Test/a.js", nodeTest},
+			},
+			want: []string{"Test/a.js"},
+		},
+		{
 			name: "a declared test needs a package.json runner for whole folders",
 			files: []projectFile{
 				{"package.json", mocha},
+				{"test/app.js", declaresIt},
+			},
+			want: []string{"test/app.js"},
+		},
+		{
+			name: "node --test before a command separator counts",
+			files: []projectFile{
+				{"package.json", `{"scripts":{"test":"node --test;echo done"}}`},
 				{"test/app.js", declaresIt},
 			},
 			want: []string{"test/app.js"},
@@ -542,8 +578,9 @@ func TestNodeTestFileUnreadableCandidateIsReadFailure(t *testing.T) {
 	writeProject(t, root, []projectFile{
 		{"package.json", `{"devDependencies":{"mocha":"^10.0.0"}}`},
 		{"test/app.js", "import test from 'node:test';\n"},
+		{"test/test.js", "import test from 'node:test';\n"},
 	})
-	candidate := filepath.Join(root, "test", "app.js")
+	candidate := filepath.Join(root, "test", "test.js")
 	if err := os.Chmod(candidate, 0); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
@@ -564,6 +601,37 @@ func TestNodeTestFileUnreadableCandidateIsReadFailure(t *testing.T) {
 	}
 	if !hasReadFailure {
 		t.Errorf("expected a read_failed diagnostic, got %+v", res.Report.Diagnostics)
+	}
+}
+
+// A file whose place alone says test is left out when it cannot be read, so an
+// unreadable helper does not make a scan incomplete.
+func TestNodeTestFileUnreadablePlaceOnlyIsNotACandidate(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("file permissions do not deny reads here")
+	}
+	root := t.TempDir()
+	writeProject(t, root, []projectFile{
+		{"package.json", `{"devDependencies":{"mocha":"^10.0.0"}}`},
+		{"test/app.js", "import test from 'node:test';\n"},
+	})
+	helper := filepath.Join(root, "test", "app.js")
+	if err := os.Chmod(helper, 0); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(helper, 0644) })
+
+	res, err := engine.New().Run(engine.Options{TargetPaths: []string{helper}})
+	if err != nil {
+		t.Fatalf("unexpected engine error: %v", err)
+	}
+	if res.Report.Analysis.Reason != "empty_scope" {
+		t.Errorf("expected empty_scope, got %s/%s", res.Report.Analysis.Status, res.Report.Analysis.Reason)
+	}
+	for _, d := range res.Report.Diagnostics {
+		if d.Code == "read_failed" {
+			t.Errorf("an unreadable file below test/ is no read failure: %+v", res.Report.Diagnostics)
+		}
 	}
 }
 
