@@ -39,6 +39,20 @@ func TestImportedNames(t *testing.T) {
 		{"export from is not an import", `export { x } from 'mod'`, nil},
 		{"a later local binding is not an import", "import a from 'mod'\nconst b = a",
 			[]importedName{{module: "mod", name: "default", local: "a"}}},
+		{"required default", `const a = require('mod')`,
+			[]importedName{{module: "mod", name: "default", local: "a"}}},
+		{"required with let", `let a = require('mod')`,
+			[]importedName{{module: "mod", name: "default", local: "a"}}},
+		{"required with var", `var a = require('mod')`,
+			[]importedName{{module: "mod", name: "default", local: "a"}}},
+		{"required default behind strict", `const a = require('assert').strict`,
+			[]importedName{{module: "assert", name: "default", local: "a"}}},
+		{"required names", `const { a, b: c } = require('mod')`,
+			[]importedName{{module: "mod", name: "a", local: "a"}, {module: "mod", name: "b", local: "c"}}},
+		{"required names behind strict", `const { equal } = require('node:assert').strict`,
+			[]importedName{{module: "node:assert", name: "equal", local: "equal"}}},
+		{"required pattern skips other entries", `const { a = 1, [k]: v, ...rest, b: c } = require('mod')`,
+			[]importedName{{module: "mod", name: "b", local: "c"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -70,6 +70,7 @@ type testCall struct {
 	dynTitle  bool
 	textTitle bool
 	property  bool // a `prop` word: the returned value is the check
+	table     bool // a table: the first argument of the function is data
 }
 
 // findTestCalls collects the test declarations of a file in source order and
@@ -186,6 +187,9 @@ func parseTestCall(tokens []Token, nameIdx int, own bool, matcher tokenMatcher) 
 				return call, false
 			}
 			if takesOperand, allowed := testCallModifiers[member]; allowed {
+				if member == "each" || member == "for" {
+					call.table = true
+				}
 				curr, ok = skipTypeArguments(tokens, curr+2, matcher)
 				if !ok {
 					return call, false
@@ -225,6 +229,7 @@ func parseTestCall(tokens []Token, nameIdx int, own bool, matcher tokenMatcher) 
 					break
 				}
 				call.operands = append(call.operands, tokenRange{start: curr, end: closeIdx})
+				call.table = true
 				curr, ok = skipTypeArguments(tokens, closeIdx+1, matcher)
 				if !ok {
 					return call, false
@@ -504,29 +509,8 @@ func endsLikeTestName(name string) bool {
 // fixturesFirstParam reports whether a function literal's first parameter is an
 // object pattern, as in ({ prisma }) => ... or async function ({ db }) {.
 func fixturesFirstParam(tokens []Token, arg argRange) bool {
-	s := arg.start
-	if s >= arg.end {
-		return false
-	}
-	if tokens[s].Value == "async" {
-		s++
-	}
-	if s >= arg.end {
-		return false
-	}
-	if tokens[s].Value == "function" {
-		s++
-		if s < arg.end && tokens[s].Value == "*" {
-			s++
-		}
-		if s < arg.end && tokens[s].Type == TokenIdent {
-			s++
-		}
-	}
-	if s >= arg.end || tokens[s].Value != "(" || s+1 >= arg.end {
-		return false
-	}
-	return tokens[s+1].Value == "{"
+	idx, ok := firstParameterIndex(tokens, arg.start, arg.end)
+	return ok && tokens[idx].Value == "{"
 }
 
 // expressionContinuations lists the tokens after which a line break does not

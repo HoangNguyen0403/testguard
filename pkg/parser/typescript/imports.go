@@ -15,7 +15,24 @@ type importedName struct {
 func importedNames(tokens []Token) []importedName {
 	n := len(tokens)
 	var names []importedName
+	depth := 0
 	for i := 0; i < n; i++ {
+		switch tokens[i].Value {
+		case "{":
+			depth++
+		case "}":
+			if depth > 0 {
+				depth--
+			}
+		}
+		if tokens[i].Value == "require" {
+			// A require in a block binds where it stands; only the file's own
+			// requires bind for every test.
+			if depth == 0 {
+				names = append(names, requireBindings(tokens, i)...)
+			}
+			continue
+		}
 		if tokens[i].Value != "import" || tokens[i].Type != TokenIdent {
 			continue
 		}
@@ -105,4 +122,101 @@ func importedNames(tokens []Token) []importedName {
 		i = curr + 1
 	}
 	return names
+}
+
+// fixturesModules lists the test modules whose callbacks receive fixtures in
+// their first parameter instead of the test object.
+var fixturesModules = map[string]bool{
+	"@playwright/test": true,
+	"vitest":           true,
+}
+
+// fixturesFile reports whether a file takes its tests from a module that hands
+// fixtures to the test function.
+func fixturesFile(imports []importedName) bool {
+	for _, imp := range imports {
+		if fixturesModules[imp.module] {
+			return true
+		}
+	}
+	return false
+}
+
+// requireBindings reads the names a require call binds in front of it:
+// const x = require('m') binds the module as a default, and
+// const { a, b: c } = require('m') binds its names. A trailing .strict changes
+// nothing, and every other entry of a pattern is skipped.
+func requireBindings(tokens []Token, i int) []importedName {
+	if i < 3 || i+2 >= len(tokens) || tokens[i-1].Value != "=" {
+		return nil
+	}
+	if tokens[i+1].Value != "(" || tokens[i+2].Type != TokenString {
+		return nil
+	}
+	module := unquoteArg("", tokens[i+2])
+	if tokens[i-2].Type == TokenIdent && declaresName(tokens, i-3) {
+		return []importedName{{module: module, name: "default", local: tokens[i-2].Value}}
+	}
+	if tokens[i-2].Value != "}" {
+		return nil
+	}
+	open := openingBrace(tokens, i-2)
+	if open == -1 {
+		return nil
+	}
+	closeIdx := i - 2
+	var names []importedName
+	depth := 0
+	for k := open + 1; k < closeIdx; k++ {
+		switch tokens[k].Value {
+		case "(", "[", "{":
+			depth++
+			continue
+		case ")", "]", "}":
+			depth--
+			continue
+		}
+		if depth != 0 || tokens[k].Type != TokenIdent {
+			continue
+		}
+		if prev := tokens[k-1].Value; prev != "{" && prev != "," {
+			continue
+		}
+		next := ""
+		if k+1 <= closeIdx {
+			next = tokens[k+1].Value
+		}
+		switch next {
+		case ",", "}":
+			names = append(names, importedName{module: module, name: tokens[k].Value, local: tokens[k].Value})
+		case ":":
+			// name: local keeps both names; a nested or defaulted value does not.
+			if k+2 >= closeIdx || tokens[k+2].Type != TokenIdent {
+				continue
+			}
+			if k+3 < closeIdx && tokens[k+3].Value != "," {
+				continue
+			}
+			names = append(names, importedName{module: module, name: tokens[k].Value, local: tokens[k+2].Value})
+		}
+	}
+	return names
+}
+
+// openingBrace returns the index of the brace that opens the pattern closed at
+// closeIdx.
+func openingBrace(tokens []Token, closeIdx int) int {
+	depth := 0
+	for k := closeIdx; k >= 0; k-- {
+		switch tokens[k].Value {
+		case "}":
+			depth++
+		case "{":
+			depth--
+			if depth == 0 {
+				return k
+			}
+		}
+	}
+	return -1
 }

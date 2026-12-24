@@ -10,7 +10,7 @@ import (
 
 // AssertionInfo captures the classified properties of a real test assertion.
 type AssertionInfo struct {
-	Kind         string   // "expect", "expect.soft", "expect.poll", "assert", "sinon.assert", "should", "expectTypeOf", "expectObservable", "expectSubscriptions", "member:<name>", "helper:<name>"
+	Kind         string   // "expect", "expect.soft", "expect.poll", "expect.element", "assert", "sinon.assert", "should", "expectTypeOf", "expectObservable", "expectSubscriptions", "test object", "member:<name>", "helper:<name>"
 	Raw          string   // full assertion expression text
 	Subject      string   // target or expression being asserted
 	MatcherChain []string // property and matcher chain, e.g. ["resolves", "toEqual"]
@@ -62,6 +62,8 @@ type fileAnalysis struct {
 	importedChecks map[string]bool // local names imported from an assert module
 	verifiers      map[string]bool // local names bound to ts-mockito's verify
 	namespaces     map[string]bool // local names bound to the ts-mockito module
+	objects        map[string]bool // names the file gives the object a test function receives
+	taken          map[string]bool // names this one test takes out of its object
 }
 
 // tsMockitoModule is the only module whose bare verify is a verification call;
@@ -78,19 +80,28 @@ var tsMockitoMatchers = map[string]bool{
 
 // analyzeFile collects the facts every test body needs: the checks the file
 // imports from an assert module, visible in the whole file, the asserting
-// helpers it declares, and the local bindings of ts-mockito. imports is the
-// file's import list, or nil for a bare test body.
-func analyzeFile(src string, matcher tokenMatcher, imports []importedName) fileAnalysis {
+// helpers it declares, the local bindings of ts-mockito, and the names of the
+// object a test function receives. imports is the file's import list.
+func analyzeFile(src string, matcher tokenMatcher, imports []importedName, objects map[string]bool) fileAnalysis {
+	checks := map[string]bool{}
+	for _, name := range importedCheckNames(imports) {
+		checks[name] = true
+	}
 	verifiers, namespaces := collectTsMockitoBindings(imports)
+	return analyzeFacts(src, matcher, checks, objects, verifiers, namespaces)
+}
+
+// analyzeFacts adds the asserting helpers a source declares to the names it can use.
+func analyzeFacts(src string, matcher tokenMatcher, checks, objects, verifiers, namespaces map[string]bool) fileAnalysis {
 	facts := fileAnalysis{
 		helpers:        helperIndex{},
-		importedChecks: map[string]bool{},
+		importedChecks: checks,
 		verifiers:      verifiers,
 		namespaces:     namespaces,
+		objects:        objects,
 	}
-	for _, name := range importedCheckNames(imports) {
+	for name := range checks {
 		facts.helpers[name] = append(facts.helpers[name], helperScope{start: 0, end: len(src)})
-		facts.importedChecks[name] = true
 	}
 	facts.helpers = collectHelperScopes(src, matcher, facts)
 	return facts
@@ -158,6 +169,17 @@ func collectTsMockitoBindings(imports []importedName) (verifiers, namespaces map
 	return verifiers, namespaces
 }
 
+// callParen returns the parenthesis that opens the call behind the name at idx,
+// stepping over type arguments when they stand in between. expectTypeOf<A>() and
+// assert.deepEqual<unknown>(a, b) are calls like their untyped forms.
+func callParen(tokens []Token, idx int, matcher tokenMatcher) (int, bool) {
+	open, ok := skipTypeArguments(tokens, idx, matcher)
+	if !ok || open >= len(tokens) || tokens[open].Value != "(" {
+		return 0, false
+	}
+	return open, true
+}
+
 // findAssertions discovers the assertions inside [startOffset, endOffset) using
 // the per-file facts and the file's bracket table, so per-test classification
 // stays linear in the test body size.
@@ -176,12 +198,50 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 	shadowed := make(map[string]bool)
 	for k := 0; k < m; k++ {
 		tok := subTokens[k]
-		if declaresName(subTokens, k) || tok.Value == "function" {
+		if tok.Value == "function" {
 			if k+1 < m && subTokens[k+1].Type == TokenIdent {
 				shadowed[subTokens[k+1].Value] = true
 			}
+			continue
+		}
+		if !declaresName(subTokens, k) {
+			continue
+		}
+		// const p = tspl(t, ...) is the test's own object, so it hides nothing.
+		if bindsTspl(subTokens, k) {
+			continue
+		}
+		// const { ok } = tspl(t, ...) takes checks out of the object, and
+		// const { equal } = require('node:assert') out of a module. The rules
+		// read both here, without the parser's metadata.
+		if k+1 < m && subTokens[k+1].Value == "{" {
+			if closeIdx := sub.closing(k + 1); closeIdx != -1 && closeIdx+3 < m &&
+				subTokens[closeIdx+1].Value == "=" && subTokens[closeIdx+3].Value == "(" {
+				var names []string
+				switch subTokens[closeIdx+2].Value {
+				case "tspl":
+					for _, name := range patternNames(subTokens, sub, k+1) {
+						if testObjectChecks[name] {
+							names = append(names, name)
+						}
+					}
+				case "require":
+					names = importedCheckNames(requireBindings(subTokens, closeIdx+2))
+				}
+				if len(names) > 0 && facts.taken == nil {
+					facts.taken = make(map[string]bool, len(names))
+				}
+				for _, name := range names {
+					facts.taken[name] = true
+				}
+			}
+		}
+		if k+1 < m && subTokens[k+1].Type == TokenIdent {
+			shadowed[subTokens[k+1].Value] = true
 		}
 	}
+
+	planned := len(facts.objects) > 0 && hasPlan(subTokens, facts.objects)
 
 	for i := 0; i < m; i++ {
 		tok := subTokens[i]
@@ -216,12 +276,37 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 			continue
 		}
 
+		// A check on the object the test function receives: t.is(...),
+		// t.assert(...), and t.pass(...) behind a plan.
+		if len(facts.objects) > 0 && prevTokVal != "." && prevTokVal != "?." && !shadowed[tok.Value] {
+			if name, open, closeIdx, ok := testObjectCheckEnd(subTokens, sub, i, facts.objects, planned); ok {
+				astart := tok.Offset
+				aend := subTokens[closeIdx].Offset + 1
+				subject := ""
+				if s, e := subTokens[open].Offset+1, subTokens[closeIdx].Offset; e >= s && e <= len(src) {
+					subject = strings.TrimSpace(src[s:e])
+				}
+				assertions = append(assertions, AssertionInfo{
+					Kind:         "test object",
+					Raw:          src[astart:aend],
+					Subject:      subject,
+					MatcherChain: []string{name},
+					Matcher:      name,
+					StartOffset:  astart,
+					EndOffset:    aend,
+					Line:         tok.Line,
+				})
+				i = closeIdx
+				continue
+			}
+		}
+
 		// 2. Verification methods that hang off a receiver: supertest
 		// request(app).get('/health').expect(200), testdouble td.verify(...),
 		// Angular httpMock.verify()/expectOne(...), fast-check fc.assert(...).
 		if memberAssertionNames[tok.Value] && (prevTokVal == "." || prevTokVal == "?.") {
-			if i+1 < m && subTokens[i+1].Value == "(" {
-				closeParen := sub.closing(i + 1)
+			if open, ok := callParen(subTokens, i+1, sub); ok {
+				closeParen := sub.closing(open)
 				if closeParen != -1 {
 					astart := tok.Offset
 					aend := subTokens[closeParen].Offset + len(subTokens[closeParen].Value)
@@ -248,7 +333,7 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 			callStartIdx := i + 1
 
 			// Check for expect.soft or expect.poll
-			if i+2 < m && subTokens[i+1].Value == "." && (subTokens[i+2].Value == "soft" || subTokens[i+2].Value == "poll") {
+			if i+2 < m && subTokens[i+1].Value == "." && (subTokens[i+2].Value == "soft" || subTokens[i+2].Value == "poll" || subTokens[i+2].Value == "element") {
 				kind = "expect." + subTokens[i+2].Value
 				callStartIdx = i + 3
 			} else if i+2 < m && subTokens[i+1].Value == "." {
@@ -298,7 +383,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 							chainEndTok = curr - 1
 
 							// Check if followed by call: prop(...)
-							if curr < m && subTokens[curr].Value == "(" {
+							if open, ok := callParen(subTokens, curr, sub); ok {
+								curr = open
 								hasCall = true
 								argClose := sub.closing(curr)
 								if argClose != -1 {
@@ -354,9 +440,9 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 					kind = "sinon.assert"
 				}
 
-				if i+1 < m && subTokens[i+1].Value == "(" {
+				if open, ok := callParen(subTokens, i+1, sub); ok {
 					// assert(...)
-					closeParen := sub.closing(i + 1)
+					closeParen := sub.closing(open)
 					if closeParen != -1 {
 						astart := tok.Offset
 						if isSinon {
@@ -385,8 +471,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 				} else if i+2 < m && subTokens[i+1].Value == "." && subTokens[i+2].Type == TokenIdent {
 					// assert.<method>(...)
 					methodName := subTokens[i+2].Value
-					if i+3 < m && subTokens[i+3].Value == "(" {
-						closeParen := sub.closing(i + 3)
+					if open, ok := callParen(subTokens, i+3, sub); ok {
+						closeParen := sub.closing(open)
 						if closeParen != -1 {
 							astart := tok.Offset
 							if isSinon {
@@ -430,7 +516,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 				hasCall := false
 
 				// Cypress call: .should('be.visible')
-				if curr < m && subTokens[curr].Value == "(" {
+				if open, ok := callParen(subTokens, curr, sub); ok {
+					curr = open
 					hasCall = true
 					argClose := sub.closing(curr)
 					if argClose != -1 {
@@ -445,7 +532,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 								chain = append(chain, subTokens[curr+1].Value)
 								curr += 2
 								chainEndTok = curr - 1
-								if curr < m && subTokens[curr].Value == "(" {
+								if open, ok := callParen(subTokens, curr, sub); ok {
+									curr = open
 									hasCall = true
 									argClose := sub.closing(curr)
 									if argClose != -1 {
@@ -499,8 +587,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 				// should.<method>(...)
 				if i+2 < m && subTokens[i+1].Value == "." && subTokens[i+2].Type == TokenIdent {
 					methodName := subTokens[i+2].Value
-					if i+3 < m && subTokens[i+3].Value == "(" {
-						closeParen := sub.closing(i + 3)
+					if open, ok := callParen(subTokens, i+3, sub); ok {
+						closeParen := sub.closing(open)
 						if closeParen != -1 {
 							astart := tok.Offset
 							aend := subTokens[closeParen].Offset + 1
@@ -530,8 +618,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 
 		// 5. expectTypeOf(...).<...>
 		if tok.Value == "expectTypeOf" && (prevTokVal != "." && prevTokVal != "?.") {
-			if i+1 < m && subTokens[i+1].Value == "(" {
-				closeParen := sub.closing(i + 1)
+			if open, ok := callParen(subTokens, i+1, sub); ok {
+				closeParen := sub.closing(open)
 				if closeParen != -1 && closeParen+2 < m && subTokens[closeParen+1].Value == "." {
 					// Followed by .<method>(...)
 					curr := closeParen + 1
@@ -542,7 +630,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 							chain = append(chain, subTokens[curr+1].Value)
 							curr += 2
 							chainEndTok = curr - 1
-							if curr < m && subTokens[curr].Value == "(" {
+							if open, ok := callParen(subTokens, curr, sub); ok {
+								curr = open
 								argClose := sub.closing(curr)
 								if argClose != -1 {
 									chainEndTok = argClose
@@ -582,8 +671,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 		// 6. expectObservable(...).<...> or expectSubscriptions(...).<...>
 		if (tok.Value == "expectObservable" || tok.Value == "expectSubscriptions") && (prevTokVal != "." && prevTokVal != "?.") {
 			kind := tok.Value
-			if i+1 < m && subTokens[i+1].Value == "(" {
-				closeParen := sub.closing(i + 1)
+			if open, ok := callParen(subTokens, i+1, sub); ok {
+				closeParen := sub.closing(open)
 				if closeParen != -1 && closeParen+2 < m && subTokens[closeParen+1].Value == "." {
 					curr := closeParen + 1
 					var chain []string
@@ -593,7 +682,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 							chain = append(chain, subTokens[curr+1].Value)
 							curr += 2
 							chainEndTok = curr - 1
-							if curr < m && subTokens[curr].Value == "(" {
+							if open, ok := callParen(subTokens, curr, sub); ok {
+								curr = open
 								argClose := sub.closing(curr)
 								if argClose != -1 {
 									chainEndTok = argClose
@@ -633,9 +723,10 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 		// 7. Same-file asserting helper call: helper(...). The helper index
 		// records the block each declaration is visible in, so a helper from a
 		// sibling describe block is not credited here.
-		if _, ok := helperScopeAt(facts.helpers, tok.Value, tok.Offset); ok && (prevTokVal != "." && prevTokVal != "?.") {
-			if !shadowed[tok.Value] && i+1 < m && subTokens[i+1].Value == "(" {
-				if closeParen := sub.closing(i + 1); closeParen != -1 && !isMethodDefinition(subTokens, m, closeParen) {
+		_, visible := helperScopeAt(facts.helpers, tok.Value, tok.Offset)
+		if (visible || facts.taken[tok.Value]) && (prevTokVal != "." && prevTokVal != "?.") {
+			if open, ok := callParen(subTokens, i+1, sub); ok && !shadowed[tok.Value] {
+				if closeParen := sub.closing(open); closeParen != -1 && !isMethodDefinition(subTokens, m, closeParen) {
 					astart := tok.Offset
 					aend := subTokens[closeParen].Offset + 1
 					assertions = append(assertions, AssertionInfo{
@@ -659,8 +750,8 @@ func findAssertions(src string, matcher tokenMatcher, startOffset, endOffset int
 		// already credit (assertValidUser(...), page.expectTitle(...)).
 		if tok.Type == TokenIdent && assertingHelperName.MatchString(tok.Value) && !shadowed[tok.Value] {
 			declarationName := prevTokVal == "function" || declaresName(subTokens, i-1)
-			if !declarationName && i+1 < m && subTokens[i+1].Value == "(" {
-				if closeParen := sub.closing(i + 1); closeParen != -1 && !isMethodDefinition(subTokens, m, closeParen) {
+			if open, ok := callParen(subTokens, i+1, sub); !declarationName && ok {
+				if closeParen := sub.closing(open); closeParen != -1 && !isMethodDefinition(subTokens, m, closeParen) {
 					astart := tok.Offset
 					aend := subTokens[closeParen].Offset + 1
 					assertions = append(assertions, AssertionInfo{
@@ -746,20 +837,6 @@ func helperScopeAt(helpers helperIndex, name string, offset int) (helperScope, b
 		}
 	}
 	return helperScope{}, false
-}
-
-// FindAssertions discovers and classifies the real assertions inside
-// [startOffset, endOffset) of src. assertingHelpers adds helper names that the
-// caller has already classified, treated as visible file-wide; the adapter
-// passes nil because declaration scopes are derived from the source itself.
-func FindAssertions(src string, tokens []Token, startOffset, endOffset int, assertingHelpers map[string]bool) []AssertionInfo {
-	// A test body holds no imports, so it credits no imported check itself.
-	matcher := newTokenMatcher(tokens)
-	facts := analyzeFile(src, matcher, nil)
-	for name := range assertingHelpers {
-		facts.helpers[name] = append(facts.helpers[name], helperScope{start: 0, end: len(src)})
-	}
-	return findAssertions(src, matcher, startOffset, endOffset, facts)
 }
 
 // collectHelperScopes indexes the asserting helpers declared in the file. Each
@@ -943,6 +1020,16 @@ func helperBodyAt(src string, tokens []Token, matcher tokenMatcher, i int) (stri
 	}
 	if rhsIdx >= n {
 		return "", helperScope{}
+	}
+
+	// const macro = test.macro((t, n) => ...): the value is the macro call, and
+	// what it wraps is the helper's body.
+	if rhsIdx+2 < n && tokens[rhsIdx+1].Value == "." && tokens[rhsIdx+2].Value == "macro" {
+		if open, ok := callParen(tokens, rhsIdx+3, matcher); ok {
+			if closeIdx := matcher.closing(open); closeIdx != -1 {
+				return name, helperScope{start: tokens[open].Offset + 1, end: tokens[closeIdx].Offset}
+			}
+		}
 	}
 
 	if tokens[rhsIdx].Value == "function" {

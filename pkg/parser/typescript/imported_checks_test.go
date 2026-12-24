@@ -51,6 +51,9 @@ func TestImportedChecks(t *testing.T) {
 		{"a namespace import", "import * as checks from 'node:assert'\n" + bodyOf("checks(value)"), 0},
 		{"a member call", "import { strictEqual } from 'node:assert'\n" + bodyOf("expect.strictEqual(a, b)"), 0},
 		{"hidden by the test body", "import { strictEqual } from 'node:assert'\n" + bodyOf("const strictEqual = () => {}\nstrictEqual(a, b)"), 0},
+
+		{"require in the test body", bodyOf("const { equal } = require('node:assert')\nequal(a, b)"), 1},
+		{"require in another function", "function helper() { const { ok } = require('node:assert') }\n" + bodyOf("ok(a)"), 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,5 +136,53 @@ func TestImportedChecksMeta(t *testing.T) {
 	withoutChecks := "import { strictEqual } from './helpers'\n" + bodyOf("strictEqual(a, b)")
 	if _, ok := locateOne(t, withoutChecks).Meta["imported_checks"]; ok {
 		t.Fatalf("a file without imported checks must not carry the key")
+	}
+}
+
+// TestRequiredChecks checks that a check bound with require counts like an
+// imported one.
+func TestRequiredChecks(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"required name", "const { equal } = require('node:assert')\n" + bodyOf("equal(a, b)"), 1},
+		{"required name behind strict", "const { equal } = require('node:assert').strict\n" + bodyOf("equal(a, b)"), 1},
+		{"required name renamed", "const { equal: same } = require('node:assert')\n" + bodyOf("same(a, b)"), 1},
+		{"required module object", "const assert = require('node:assert')\n" + bodyOf("assert.ok(a)"), 1},
+		{"a required helper module", "const { equal } = require('./helpers')\n" + bodyOf("equal(a, b)"), 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkCount(t, tc.src); got != tc.want {
+				t.Fatalf("got %d checks, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
+	}
+}
+
+// TestTypeArgumentsOnChecks checks that type arguments between a check name and
+// its call do not hide the check.
+func TestTypeArgumentsOnChecks(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want int
+	}{
+		{"assert member", "import { deepEqual } from 'node:assert'\n" + bodyOf("deepEqual<unknown>(a, b)"), 1},
+		{"expect matcher", bodyOf("expect(x).toEqual<Foo>(y)"), 1},
+		{"expect chain", bodyOf("expect(x).type.toBe<string>()"), 1},
+		{"expectTypeOf", bodyOf("expectTypeOf<A>().toEqualTypeOf<B>()"), 1},
+		{"expectType helper", bodyOf("expectType<Foo>(x)"), 1},
+		{"supertest expect", bodyOf("request(app).get('/').expect<Foo>(200)"), 1},
+		{"expect.element", bodyOf("expect.element(locator).toBeVisible()"), 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkCount(t, tc.src); got != tc.want {
+				t.Fatalf("got %d checks, want %d\nsource:\n%s", got, tc.want, tc.src)
+			}
+		})
 	}
 }

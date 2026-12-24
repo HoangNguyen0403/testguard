@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 ## [Unreleased]
 
+### Fixed
+- **Checks on the object a test receives are seen**: with Node's own runner, AVA, tap, tape and brittle, a test checks through its first parameter, as in `t.assert.equal(...)`, `t.is(...)` or `t.same(...)`. Such tests got the note "No check found", and the other rules overlooked their checks. Names taken out of the object (`({ is }) => ...`), `tspl(...)`, AVA macros and functions of the same file that a test gets by name count too. An existing scan can therefore lose many notes, and report new findings for these tests.
+- **Checks with type arguments are seen**: `expect(user).toEqual<User>(...)`, `expectTypeOf<A>().toEqualTypeOf<B>()`, `assert.deepEqual<unknown>(...)`. So are `expect.element(...)` of Vitest's browser mode, and functions taken from an assert module with `require` (`const { equal } = require('node:assert')`).
+- **`GUARD-TS-STATIC-PINNING` warns only where its message fits**: it warned on every check of `Object.keys(...)` and of any function called `print`. Now something must show that the test is about translations or GraphQL.
+- **Fewer wrong findings from three rules**: `GUARD-TS-CONDITIONAL-ASSERT` and `GUARD-TS-CATCH-ONLY` accept `t.plan(...)` like `expect.assertions(...)`, and tests whose checks only say that something failed (`if (err) t.fail(err)`). For `GUARD-TS-CONDITIONAL-ASSERT`, a branch with `t.pass()`, `done(error)` or `reject(error)` is complete. `GUARD-TS-EXISTENCE-ONLY` no longer reports a check of a comparison, such as `assert.ok(a === b)`.
+
 ## [0.3.0] - 2026-12-24
 
 ### Changed

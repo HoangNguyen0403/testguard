@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,25 +36,6 @@ func lexTestBody(unit parser.TestUnit) []ts.Token {
 	ext := strings.ToLower(filepath.Ext(unit.FilePath))
 	enableJSX := ext == ".tsx" || ext == ".jsx" || ext == ".js"
 	return ts.NewLexerWithJSX(unit.RawBody, enableJSX).Tokenize()
-}
-
-// testAssertions reads the checks of a test body, crediting the functions its
-// file imports from an assert module as helpers.
-func testAssertions(unit parser.TestUnit, tokens []ts.Token) []ts.AssertionInfo {
-	return ts.FindAssertions(unit.RawBody, tokens, 0, len(unit.RawBody), importedChecks(unit))
-}
-
-// importedChecks reads the check names the parser recorded for the unit's file.
-func importedChecks(unit parser.TestUnit) map[string]bool {
-	names := unit.Meta["imported_checks"]
-	if names == "" {
-		return nil
-	}
-	checks := make(map[string]bool)
-	for _, name := range strings.Split(names, ",") {
-		checks[name] = true
-	}
-	return checks
 }
 
 // bodyStartLine returns the original 1-based file line holding the first byte
@@ -250,15 +232,23 @@ func (r *SnapshotOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := testAssertions(unit, tokens)
+	assertions := ts.UnitAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
 
 	for _, a := range assertions {
-		if a.Matcher != "toMatchSnapshot" && a.Matcher != "toMatchInlineSnapshot" && a.Matcher != "toMatchFileSnapshot" {
-			return nil
+		switch a.Matcher {
+		case "toMatchSnapshot", "toMatchInlineSnapshot", "toMatchFileSnapshot":
+			continue
+		case "snapshot", "matchSnapshot", "resolveMatchSnapshot", "fileSnapshot":
+			// The test object names its snapshots without the jest prefix;
+			// uvu's assert.snapshot compares two texts instead.
+			if a.Kind == "test object" {
+				continue
+			}
 		}
+		return nil
 	}
 
 	return []models.Violation{{
@@ -431,8 +421,13 @@ func (r *CatchOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := testAssertions(unit, tokens)
+	assertions := ts.UnitAssertions(unit, tokens)
 	if len(assertions) == 0 {
+		return nil
+	}
+	if ts.UnitHasPlan(unit, tokens) || onlyReportsFailures(assertions) {
+		// A plan makes a missing check fail the test, and a check that only
+		// says "failed" is right when it is not reached.
 		return nil
 	}
 
@@ -531,6 +526,30 @@ func (r *CatchOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	}}
 }
 
+// isTypeCheck reports whether a check is made by the compiler: tstyche's
+// expect(x).type.<matcher> and expectTypeOf(x).<matcher> never run at all. The
+// matcher chain holds the members behind the subject, so a subject that reaches
+// through a .type member is no type check.
+func isTypeCheck(a ts.AssertionInfo) bool {
+	if a.Kind == "expectTypeOf" {
+		return true
+	}
+	return len(a.MatcherChain) > 1 && a.MatcherChain[0] == "type"
+}
+
+// onlyReportsFailures reports whether every check of the test only reports a
+// failure, as if (err) t.fail(err) does, so no value can go unchecked.
+func onlyReportsFailures(assertions []ts.AssertionInfo) bool {
+	for _, a := range assertions {
+		switch a.Matcher {
+		case "fail", "error", "ifError", "ifErr":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // ConditionalAssertRule reports tests where all assertions are inside conditional blocks.
 type ConditionalAssertRule struct{}
 
@@ -546,8 +565,17 @@ func (r *ConditionalAssertRule) Evaluate(unit parser.TestUnit) []models.Violatio
 	}
 
 	tokens := lexTestBody(unit)
-	assertions := testAssertions(unit, tokens)
+	assertions := ts.UnitAssertions(unit, tokens)
 	if len(assertions) == 0 {
+		return nil
+	}
+	if ts.UnitHasPlan(unit, tokens) || onlyReportsFailures(assertions) {
+		// A plan makes a missing check fail the test, and a check that only
+		// says "failed" is right when it is not reached.
+		return nil
+	}
+	if slices.ContainsFunc(assertions, isTypeCheck) {
+		// The compiler makes this check, whatever branch it stands in.
 		return nil
 	}
 
@@ -807,6 +835,13 @@ func failsOutright(tokens []ts.Token, startOff, endOff int) bool {
 				continue
 			}
 			return true
+		case "pass", "done", "reject":
+			if braceDepth != 0 || parenDepth != 0 || guarded {
+				continue
+			}
+			if closesBranch(tokens, i) {
+				return true
+			}
 		case "fail", "unreachable":
 			if braceDepth != 0 || parenDepth != 0 || guarded {
 				continue
@@ -820,6 +855,32 @@ func failsOutright(tokens []ts.Token, startOff, endOff int) bool {
 		}
 	}
 	return false
+}
+
+// closesBranch reports whether the call at i closes the branch on purpose:
+// t.pass(...) passes, and done(error) or reject(error) fails. done() and
+// reject() without an argument leave the path open, done(null) and
+// done(undefined) say the run was fine, and a bare pass() is a helper of the
+// test's own.
+func closesBranch(tokens []ts.Token, i int) bool {
+	if i+1 >= len(tokens) || tokens[i+1].Value != "(" || i+2 >= len(tokens) {
+		return false
+	}
+	member := i > 0 && (tokens[i-1].Value == "." || tokens[i-1].Value == "?.")
+	switch tokens[i].Value {
+	case "pass":
+		return member
+	case "done":
+		return !member && !reportsNoError(tokens[i+2].Value)
+	case "reject":
+		return !member && tokens[i+2].Value != ")"
+	}
+	return false
+}
+
+// reportsNoError reports whether a done argument says that the run was fine.
+func reportsNoError(value string) bool {
+	return value == ")" || value == "null" || value == "undefined"
 }
 
 // nestedFailsOutright reports whether the if/else chain starting at ifIdx fails
@@ -1218,6 +1279,56 @@ func assertOkChecksContent(tokens []ts.Token, a ts.AssertionInfo) bool {
 	return true
 }
 
+// firstArgumentRange returns the token range of the first argument of the
+// check's first call: a matcher compares that argument, not the ones behind it.
+func firstArgumentRange(tokens []ts.Token, a ts.AssertionInfo) (int, int, bool) {
+	i := tokenIndexAt(tokens, a.StartOffset)
+	for ; i < len(tokens); i++ {
+		if tokens[i].Value == "(" {
+			break
+		}
+	}
+	if i >= len(tokens) {
+		return 0, 0, false
+	}
+	last := firstArgumentLast(tokens, i)
+	if last < i+1 {
+		return 0, 0, false
+	}
+	return i + 1, last, true
+}
+
+// comparesValue reports whether the check's whole first argument is one
+// comparison: a === b, x.length > 0, e instanceof TypeError. A short circuit, a
+// ternary or an assignment makes the argument more than that, and type
+// arguments are no comparison.
+func comparesValue(tokens []ts.Token, a ts.AssertionInfo) bool {
+	start, last, ok := firstArgumentRange(tokens, a)
+	if !ok {
+		return false
+	}
+	found := false
+	for k := start; k <= last; k++ {
+		if tokens[k].Value == "<" {
+			if close := matchingAngleIndex(tokens, k); close != -1 && close+1 < len(tokens) && tokens[close+1].Value == "(" {
+				k = close
+				continue
+			}
+		}
+		switch tokens[k].Value {
+		case "(", "[", "{":
+			if close := matchingTokenIndex(tokens, k); close != -1 && close <= last {
+				k = close
+			}
+		case "===", "!==", "==", "!=", ">", "<", ">=", "<=", "instanceof", "in":
+			found = true
+		case "||", "&&", "??", "?", "=", "=>":
+			return false
+		}
+	}
+	return found
+}
+
 // ExistenceOnlyRule reports unit tests where assertions only check presence or truthiness without asserting state.
 type ExistenceOnlyRule struct{}
 
@@ -1229,7 +1340,7 @@ func NewExistenceOnlyRule() *ExistenceOnlyRule {
 // Evaluate checks whether all assertions are existence or truthiness matchers.
 func (r *ExistenceOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	tokens := lexTestBody(unit)
-	assertions := testAssertions(unit, tokens)
+	assertions := ts.UnitAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
@@ -1237,8 +1348,11 @@ func (r *ExistenceOnlyRule) Evaluate(unit parser.TestUnit) []models.Violation {
 	for _, a := range assertions {
 		isExist := false
 		switch a.Matcher {
-		case "toBeDefined", "toBeTruthy", "exist", "ok":
+		case "toBeDefined", "exist":
 			isExist = true
+		case "toBeTruthy", "ok", "truthy":
+			// A comparison as the whole argument checks a value, not truthiness.
+			isExist = !comparesValue(tokens, a)
 			// assert.ok(x.includes("literal")) pins content, not mere
 			// truthiness (ponytail pi-extension/test/extension.test.js:96-97).
 			if a.Matcher == "ok" && assertOkChecksContent(tokens, a) {
@@ -1285,7 +1399,7 @@ func (r *SelfMockRule) Evaluate(unit parser.TestUnit) []models.Violation {
 		return nil
 	}
 
-	assertions := testAssertions(unit, tokens)
+	assertions := ts.UnitAssertions(unit, tokens)
 	if len(assertions) == 0 {
 		return nil
 	}
