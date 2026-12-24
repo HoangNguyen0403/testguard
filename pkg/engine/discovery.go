@@ -267,6 +267,7 @@ func DiscoverScope(paths []string, adapters []parser.LanguageAdapter, failTraver
 	seenDiscovered := make(map[string]bool)
 	excludedMap := make(map[string]bool)
 	unsupportedMap := make(map[string]bool)
+	testFiles := newTestFileFinder()
 
 	if len(paths) == 0 {
 		paths = []string{"."}
@@ -319,7 +320,7 @@ func DiscoverScope(paths []string, adapters []parser.LanguageAdapter, failTraver
 				continue
 			}
 
-			if !isTestFilePath(trimmed) {
+			if !testFiles.isTestFile(trimmed) {
 				norm := normalizePath(p)
 				if !excludedMap[norm] {
 					excludedMap[norm] = true
@@ -389,7 +390,7 @@ func DiscoverScope(paths []string, adapters []parser.LanguageAdapter, failTraver
 				return nil
 			}
 
-			if isTestFilePath(path) {
+			if testFiles.isTestFile(path) {
 				canon := canonicalAbsPath(path)
 				if !seenDiscovered[canon] {
 					seenDiscovered[canon] = true

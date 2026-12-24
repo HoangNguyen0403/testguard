@@ -25,6 +25,11 @@ import (
 	tsrules "github.com/HoangNguyen0403/testguard/pkg/rules/typescript"
 )
 
+// emptyScopeMessage tells the reader what the scan reads. It names the test
+// names and places, so a Node project that only has test.js or files below
+// test/ is not left guessing why nothing was analyzed.
+const emptyScopeMessage = "no analyzable test declarations found. TestGuard goes by the file name: *_test.go, *_test.dart, *Test(s).kt, *Test(s).swift, and *.test, *.spec, *.cy or *.e2e with a script extension. In a project with a package.json it also reads test.js, test-*.js, *-test.js, *_test.js and the files below test/, if they load a test runner or declare a test."
+
 // ProgressFunc receives phase lifecycle events, item counters, and target file paths.
 type ProgressFunc func(phase string, current, total int, currentFile string)
 
@@ -286,6 +291,7 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 			}
 		}
 
+		testFiles := newTestFileFinder()
 		seenExcluded := make(map[string]bool)
 		for _, file := range diffFiles {
 			evalFile, err := filepath.EvalSymlinks(file)
@@ -331,7 +337,7 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 			if !isSupportedLanguageExtension(ext) {
 				continue
 			}
-			if !isTestFilePath(file) {
+			if !testFiles.isTestFile(file) {
 				continue
 			}
 
@@ -551,7 +557,7 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 			report.Analysis.Status = "incomplete"
 			report.Analysis.Reason = "empty_scope"
 			report.ExitCode = 2
-			report.Diagnostics = append(report.Diagnostics, models.NewDiagnostic("empty_scope", "", "no analyzable test declarations found"))
+			report.Diagnostics = append(report.Diagnostics, models.NewDiagnostic("empty_scope", "", emptyScopeMessage))
 		} else if opts.AllowEmpty {
 			report.Analysis.Status = "not_applicable"
 			report.Analysis.Reason = "empty_allowed"
@@ -560,7 +566,7 @@ func (e *Engine) Run(opts Options) (*Result, error) {
 			report.Analysis.Status = "incomplete"
 			report.Analysis.Reason = "empty_scope"
 			report.ExitCode = 2
-			report.Diagnostics = append(report.Diagnostics, models.NewDiagnostic("empty_scope", "", "no analyzable test declarations found"))
+			report.Diagnostics = append(report.Diagnostics, models.NewDiagnostic("empty_scope", "", emptyScopeMessage))
 		}
 	} else {
 		report.Analysis.Status = "complete"

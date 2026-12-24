@@ -361,6 +361,13 @@ absences below are deliberate, reviewed misses rather than guarantees.
 - **`GUARD-GO-01` recognises `github.com/golang/mock/gomock`, `testify/mock` and generated `/mocks`
   packages.** It does not recognise the `go.uber.org/mock/gomock` re-module path, so a mock controller
   imported from that path is not reported even though the Go adapter can parse it.
+- **Test files of Node projects are recognised by their content.** Names such as `test/login.js` say nothing, and
+  `test/` directories also hold helpers and sample files, so such a file is read only when it loads a test runner,
+  or when it declares a test and the nearest `package.json` that names a runner names one that runs whole
+  directories (`testFileFinder` in `pkg/engine/test_files.go`). A `test/` directory counts only below a
+  `package.json`. Not found are files whose names are set in a Jest or Vitest configuration (`testMatch`,
+  `include`), files that get their test function from a module of their own in a project without such a runner,
+  and tests below `fixture/`, `fixtures/` or `__fixtures__/`. A sample file that loads a runner is read like a test.
 - **The Kotlin/Swift/Dart/TypeScript adapters are lexical scanners, not full language parsers.** Unbalanced
   delimiters or an unterminated string/template/comment are reported as an adapter error only where the
   adapter has an error path; otherwise they degrade to a smaller discovery set rather than a claim of a

@@ -130,7 +130,7 @@ testguard test/application/account/
 ```
 
 ### Handling Scopes Without Tests (`--allow-empty`)
-By default, discovering zero analyzable test declarations in the target scope is treated as an incomplete scan and exits with code `2` (`incomplete / empty_scope`).
+By default, discovering zero analyzable test declarations in the target scope is treated as an incomplete scan and exits with code `2` (`incomplete / empty_scope`). If you expected tests, compare your file names with "Scanned Files" in the [README](README.md#cli-modes--flags).
 
 When targeting directories that may legitimately contain no test files or declarations, pass `--allow-empty`:
 
