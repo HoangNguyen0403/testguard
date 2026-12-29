@@ -5,7 +5,7 @@ skills:
   golang:
     ref: golang-v1.3.10
   common:
-    ref: common-v2.9.9
+    ref: common-v2.10.2
   quality-engineering:
     ref: quality-engineering-v1.6.4
   system-design:
@@ -15,7 +15,8 @@ skills:
 custom_overrides: []
 workflows:
   - sdlc
-  - brainstorm-feature
+  - brainstorm
+  - sdlc-intake
   - code-review
   - codebase-review
   - system-design-session
@@ -23,9 +24,7 @@ workflows:
   - design-solution
   - implementation-readiness
   - plan-feature
-  - review-ticket
   - skill-benchmark
-  - evals-run
   - pentest
   - dev-fix
   - implement-feature
@@ -47,5 +46,5 @@ mcp:
   enabled: true
   scope: project
   prompted: true
-workflows_ref: workflows-v2.1.5
+workflows_ref: workflows-v2.2.4
 specialists_ref: specialists-v1.5.3
